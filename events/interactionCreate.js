@@ -1,0 +1,278 @@
+const {
+  Events,
+  MessageFlags,
+} = require("discord.js");
+
+const {
+  getGuildConfig,
+} = require("../database/configManager");
+
+module.exports = {
+  name:
+    Events.InteractionCreate,
+
+  once:
+    false,
+
+  async execute(
+    interaction,
+  ) {
+    // ==================================================
+    // MODAL SUBMIT
+    // ==================================================
+
+    if (
+      interaction.isModalSubmit()
+    ) {
+      // ==========================================
+      // MODAIS SÓ FUNCIONAM NO SERVIDOR
+      // ==========================================
+
+      if (
+        !interaction.inGuild()
+      ) {
+        return interaction.reply({
+          content:
+            "❌ Este recurso só pode ser usado em servidores.",
+
+          flags:
+            MessageFlags.Ephemeral,
+        });
+      }
+
+      try {
+        // ========================================
+        // MODAIS DO /MOD
+        // ========================================
+
+        if (
+          interaction.customId ===
+            "mod_ban" ||
+          interaction.customId ===
+            "mod_kick"
+        ) {
+          const command =
+            interaction.client
+              .commands
+              .get(
+                "mod",
+              );
+
+          if (
+            !command ||
+            typeof command
+              .handleModalSubmit !==
+              "function"
+          ) {
+            console.error(
+              "Handler de modal do /mod não encontrado.",
+            );
+
+            return interaction.reply({
+              content:
+                "❌ Não consegui processar este formulário.",
+
+              flags:
+                MessageFlags.Ephemeral,
+            });
+          }
+
+          return await command
+            .handleModalSubmit(
+              interaction,
+            );
+        }
+
+        // ========================================
+        // MODAL NÃO CONHECIDO
+        // ========================================
+
+        return;
+      } catch (
+        error
+      ) {
+        console.error(
+          `Erro ao processar modal ${interaction.customId}:`,
+          error,
+        );
+
+        if (
+          interaction.replied ||
+          interaction.deferred
+        ) {
+          return interaction
+            .followUp({
+              content:
+                "❌ Houve um erro ao processar este formulário.",
+
+              flags:
+                MessageFlags.Ephemeral,
+            })
+            .catch(
+              () => {},
+            );
+        }
+
+        return interaction
+          .reply({
+            content:
+              "❌ Houve um erro ao processar este formulário.",
+
+            flags:
+              MessageFlags.Ephemeral,
+          })
+          .catch(
+            () => {},
+          );
+      }
+    }
+
+    // ==================================================
+    // DAQUI PARA BAIXO:
+    // SOMENTE SLASH COMMANDS
+    // ==================================================
+
+    if (
+      !interaction
+        .isChatInputCommand()
+    ) {
+      return;
+    }
+
+    // ==================================================
+    // BLOQUEIA COMANDOS FORA DE SERVIDORES
+    // ==================================================
+
+    if (
+      !interaction.inGuild()
+    ) {
+      return interaction.reply({
+        content:
+          "❌ Os comandos deste bot só podem ser usados em servidores.",
+
+        flags:
+          MessageFlags.Ephemeral,
+      });
+    }
+
+    // ==================================================
+    // PROCESSA SLASH COMMAND
+    // ==================================================
+
+    try {
+      const config =
+        await getGuildConfig(
+          interaction.guild.id,
+        );
+
+      const bloqueados =
+        Array.isArray(
+          config.blockChannels,
+        )
+          ? config.blockChannels
+          : [];
+
+      // ==========================================
+      // CANAL BLOQUEADO
+      // ==========================================
+
+      // Permite /mod unblock mesmo em canais bloqueados
+      const ehUnblock =
+        interaction.commandName === "mod" &&
+        interaction.options.getSubcommand() === "unblock";
+
+      if (
+        interaction.channelId &&
+        bloqueados.includes(
+          interaction.channelId,
+        ) &&
+        !ehUnblock
+      ) {
+        return interaction.reply({
+          content:
+            "🚫 O uso do bot está bloqueado neste canal.",
+
+          flags:
+            MessageFlags.Ephemeral,
+        });
+      }
+
+      // ==========================================
+      // PROCURA O COMANDO
+      // ==========================================
+
+      const command =
+        interaction.client
+          .commands
+          .get(
+            interaction.commandName,
+          );
+
+      if (!command) {
+        console.error(
+          `Comando não encontrado: ${interaction.commandName}`,
+        );
+
+        return interaction.reply({
+          content:
+            "❌ Este comando não está disponível no momento.",
+
+          flags:
+            MessageFlags.Ephemeral,
+        });
+      }
+
+      // ==========================================
+      // EXECUTA
+      // ==========================================
+
+      await command.execute(
+        interaction,
+      );
+    } catch (
+      error
+    ) {
+      console.error(
+        `Erro ao executar /${interaction.commandName}:`,
+        error,
+      );
+
+      // ==========================================
+      // JÁ RESPONDEU / DEFER
+      // ==========================================
+
+      if (
+        interaction.replied ||
+        interaction.deferred
+      ) {
+        return interaction
+          .followUp({
+            content:
+              "❌ Houve um erro ao executar este comando.",
+
+            flags:
+              MessageFlags.Ephemeral,
+          })
+          .catch(
+            () => {},
+          );
+      }
+
+      // ==========================================
+      // AINDA NÃO RESPONDEU
+      // ==========================================
+
+      return interaction
+        .reply({
+          content:
+            "❌ Houve um erro ao executar este comando.",
+
+          flags:
+            MessageFlags.Ephemeral,
+        })
+        .catch(
+          () => {},
+        );
+    }
+  },
+};

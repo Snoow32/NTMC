@@ -1,0 +1,42 @@
+## SQL
+
+Para ver os servidores cadastrados:
+node -e "const db=require('./database/database'); console.table(db.prepare('SELECT * FROM guild_settings').all());"
+
+Para ver os auto-kicks:
+node -e "const db=require('./database/database'); console.table(db.prepare('SELECT * FROM autokick_rules').all());"
+
+Para ver o ranking:
+node -e "const db=require('./database/database'); console.table(db.prepare('SELECT * FROM pubg_rank_players').all());"
+
+Para os canais bloqueados:
+node -e "const db=require('./database/database'); console.table(db.prepare('SELECT * FROM blocked_channels').all());"
+
+Remover um servidor do SQL:
+node -e "const db=require('./database/database'); db.prepare('DELETE FROM guild_settings WHERE guild_id = ?').run('ID_DO_SERVIDOR'); console.log('Servidor removido do banco.');"
+
+Resetar pubg NEWS (Uso raro):
+node -e "const db=require('./database/database'); const r=db.prepare('UPDATE guild_settings SET pubg_news_active=0, pubg_news_channel_id=NULL, pubg_news_last_news_id=NULL, updated_at=CURRENT_TIMESTAMP').run(); console.log('PUBG News resetado em',r.changes,'servidor(es)'); db.close();"
+
+## VPS
+
+Iniciar automaticamente e ver status na vps:
+pm2 start npm --name discord-app -- start
+
+Para ver o console do app:
+pm2 logs discord-app
+
+Para quando o codigo for alterado:
+pm2 restart discord-app
+
+Para quando o .env for alterado:
+pm2 restart discord-app --update-env
+
+## SSH ORACLE - CONEXÃO:
+Tipo: SSH FILE TRANSFER PROTOCOL
+IP: 144.22.141.26:22
+User: ubuntu
+Tipo de logon: Arquivo Chave
+
+## SSH Console
+ssh -i ".\ssh-app.key" ubuntu@144.22.141.26
