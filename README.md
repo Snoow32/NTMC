@@ -1,6 +1,6 @@
 # NTMC • Bot para Discord
 
-Bot em português para servidores que jogam **PUBG** e **Counter-Strike 2** (Mais jogos futuramente). Consulte estatísticas, acompanhe o ranking do servidor, reproduza músicas em canais de voz e gerencie a comunidade pelo Discord.
+DISCORD APP NTMC. Consulte estatísticas, acompanhe o ranking do servidor, reproduza músicas em canais de voz e gerencie a comunidade pelo Discord.
 
 [Instalação](#1-baixar-o-projeto) · [Discord](#2-configurar-o-discord) · [Configuração local](#3-instalar-as-dependências-e-criar-o-env) · [Música](#4-configurar-música-opcional) · [Execução](#5-iniciar-e-validar) · [Comandos](#comandos)
 
