@@ -434,3 +434,34 @@ test("fila local cheia é recusada antes de pesquisar no YouTube", async () => {
   const i = a.interaction(); await a.command.execute(i);
   assert.match(i.responses.at(-1), /50/); assert.equal(a.buscas.length, 0);
 });
+
+
+test("shutdown global cancela download, impede novas sessões e aguarda a limpeza", async () => {
+  const a = ambiente(), d = a.sessao("a").dados, e = a.sessao("b").dados;
+  const p = a.iniciar(d, "A");
+  await ate(() => a.processos.length === 1);
+  await tocar(a, e, "B");
+  let finalizou = false;
+  const fim = a.service.encerrarMusicas().then(() => { finalizou = true; });
+  await drenar();
+  assert.equal(a.service.musicas.size, 0);
+  assert.equal(a.processos[0].kills.length, 1);
+  assert.equal(finalizou, false);
+  assert.throws(() => a.service.obterPlayer("c"), /encerramento/);
+  a.processos[0].fechar(1);
+  await Promise.all([p, fim]);
+  assert.equal(finalizou, true);
+  assert.equal(a.removidas.length, 2);
+});
+
+test("shutdown aguarda download de sessão já retirada do Map por STOP", async () => {
+  const a = ambiente(), d = a.sessao().dados;
+  const p = a.iniciar(d, "A"); await ate(() => a.processos.length === 1);
+  await a.service.encerrarSessao(d);
+  assert.equal(a.service.musicas.size, 0);
+  let finalizou = false;
+  const fim = a.service.encerrarMusicas().then(() => { finalizou = true; });
+  await drenar(); assert.equal(finalizou, false);
+  a.processos[0].fechar(1); await Promise.all([p, fim]);
+  assert.equal(finalizou, true); assert.equal(a.removidas.length, 1);
+});

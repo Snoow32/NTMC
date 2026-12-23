@@ -5,14 +5,13 @@ DISCORD APP NTMC. Consulte estatísticas, acompanhe o ranking do servidor, repro
 [Instalação](#1-baixar-o-projeto) · [Discord](#2-configurar-o-discord) · [Configuração local](#3-instalar-as-dependências-e-criar-o-env) · [Música](#4-configurar-música-opcional) · [Execução](#5-iniciar-e-validar) · [Comandos](#comandos)
 
 > [!IMPORTANT]
-> Antes de iniciar o app, faça uma validação geral com o comando `node --test`.
+> Antes de iniciar o app, faça uma validação geral com `npm test` e `npm run check`.
 
-> Veja o CHANGELOG para mais informações sobre atualizações recentes (https://github.com/Snoow32/NTMC/blob/main/CHANGELOG.md)*
-
+> Consulte o [CHANGELOG](CHANGELOG.md) para as atualizações recentes.
 
 ## 1. Baixar o projeto
 
-Instale o [Node.js 24 LTS com npm](https://nodejs.org/en/download). O projeto declara Node.js 22 ou superior, mas a dependência de voz exige pelo menos **22.12.0**. Use o [Git](https://git-scm.com/downloads) para clonar ou baixe o ZIP pelo GitHub.
+Instale o [Node.js 24 LTS com npm](https://nodejs.org/en/download). O mínimo declarado pelo projeto é **Node.js 22.12.0**; prefira o Node.js 24 LTS. Use o [Git](https://git-scm.com/downloads) para clonar ou baixe o ZIP pelo GitHub.
 
 - **Windows** — Use o instalador do Node.js para Windows.
 - **Linux** — No download do Node.js, escolha Linux e siga as instruções para o seu sistema. Se já usa [nvm](https://github.com/nvm-sh/nvm), execute `nvm install 24` e depois `nvm use 24`.
@@ -75,7 +74,7 @@ test -f .env || cp .env-example .env
 nano .env
 ```
 
-Preencha o arquivo com suas credenciais. As duas primeiras variáveis são necessárias para o fluxo padrão de inicialização. As chaves dos jogos podem ficar vazias enquanto você testa o painel do Discord.
+Preencha o arquivo com suas credenciais. `DISCORD_TOKEN` é obrigatório para iniciar. `CLIENT_ID` é obrigatório apenas para registrar os comandos (`npm run deploy`). As chaves dos jogos podem ficar vazias enquanto você testa o painel do Discord.
 
 ```dotenv
 DISCORD_TOKEN=
@@ -83,7 +82,9 @@ CLIENT_ID=
 
 PUBG_API_KEY=
 STEAM_API_KEY=
+FACEIT_API_KEY=
 LEETIFY_API_KEY=
+LEETIFY_BADGE_URL=
 
 VERSION=1.0.0
 YT_DLP_PATH=./bin/yt-dlp.exe
@@ -103,7 +104,7 @@ YT_DLP_PATH=./bin/yt-dlp.exe
 
 Se usar o Leetify, consulte as [diretrizes de atribuição](https://leetify.com/blog/leetify-api-developer-guidelines/). A variável opcional `LEETIFY_BADGE_URL` aceita a URL HTTPS pública do selo oficial.
 
-Para habilitar a opção **FACEIT** do `/cs profile`, acrescente `FACEIT_API_KEY=` ao `.env` e preencha com uma chave do [FACEIT Developer Portal](https://developers.faceit.com/). Essa variável é opcional e não consta no modelo.
+Para habilitar a opção **FACEIT** do `/cs profile`, acrescente `FACEIT_API_KEY=` ao `.env` e preencha com uma chave do [FACEIT Developer Portal](https://developers.faceit.com/). Essa variável é opcional e já consta no modelo.
 
 > [!IMPORTANT]
 > Mantenha as credenciais somente no `.env` local. O arquivo `.env-example` deve continuar sem tokens. Se uma credencial for publicada, revogue-a e gere outra.
@@ -112,7 +113,7 @@ Para habilitar a opção **FACEIT** do `/cs profile`, acrescente `FACEIT_API_KEY
 
 Se quiser testar apenas os comandos de jogos e administração, avance para a [inicialização](#5-iniciar-e-validar).
 
-O player usa **yt-dlp** para obter o áudio e aponta diretamente para a pasta **bin/ffmpeg**. Os executáveis `ffmpeg` e `ffprobe` precisam estar disponíveis nessa pasta. Se já estiverem presentes e forem compatíveis com o seu sistema, basta verificar as versões.
+O player musical e o PUBG Clip utilizam **yt-dlp**, FFmpeg e FFprobe. O caminho do yt-dlp é configurado em `YT_DLP_PATH`; os dois serviços procuram FFmpeg em **bin/ffmpeg**. Os executáveis `ffmpeg` e `ffprobe` precisam estar disponíveis nessa pasta. Se já estiverem presentes e forem compatíveis com o seu sistema, basta verificar as versões.
 
 ### Windows · PowerShell
 
@@ -148,20 +149,25 @@ Em ARM64, use `yt-dlp_linux_aarch64` no lugar de `yt-dlp_linux` na URL. Confira 
 
 Os comandos são iguais no Windows e no Linux.
 
+**Na primeira instalação:**
+
 ```sh
 npm run db:init
+npm run deploy
 npm start
 ```
 
-O primeiro comando lê `database/schema.sql`, inicializa o SQLite em `database/bot.db` e exibe `SQLite pronto.`. O próprio bot também inicializa o banco ao carregar o módulo. Não é preciso instalar um servidor de banco de dados.
+`db:init` inicializa o SQLite em `database/bot.db`. O próprio bot também inicializa o banco ao carregar o módulo. Não é necessário instalar um servidor de banco de dados.
 
-**Atenção ao registro global.** O script `npm start` executa `node deploy-commands.js` e depois `node index.js`. O registro substitui a lista global de comandos da aplicação indicada por `CLIENT_ID`, inclusive em outros servidores que usam a mesma aplicação.
+**Atenção ao registro global:** `npm run deploy` substitui a lista global de comandos da aplicação indicada por `CLIENT_ID`, inclusive em outros servidores que usam a mesma aplicação. Use uma aplicação de testes para validar alterações. Um deploy com erro retorna código de saída 1; não execute `npm start` como se o deploy tivesse funcionado.
 
-1. Confira no terminal se aparecem **Comandos registrados com sucesso!** e **Bot NTMC está online**. Se aparecer apenas a segunda mensagem, verifique os erros de registro.
+Depois da primeira instalação, `npm start` (ou `node index.js`) inicia o bot **sem registrar comandos**. Só execute `npm run deploy` quando criar, remover, renomear ou alterar a definição de um slash command.
+
+1. Depois do deploy, confira a mensagem **Comandos registrados com sucesso!**. Após iniciar, confira **Bot NTMC está online**.
 2. No Discord, digite `/comandos`. O guia aparece apenas para você e mostra as opções conforme suas permissões.
-3. Execute `/stats` para conferir o estado do bot. Com as chaves configuradas, teste também `/pubg profile` ou `/cs profile`.
+3. Execute `/stats` e teste as integrações configuradas. Chaves opcionais ausentes geram apenas um aviso; não impedem a inicialização.
 
-Para encerrar, pressione **Ctrl+C**. O bot local fica disponível enquanto o processo estiver rodando e o computador estiver conectado. Para reiniciar sem registrar os comandos novamente, use `node index.js`. Após adicionar, remover ou renomear comandos, use `npm start`.
+Para encerrar, pressione **Ctrl+C** uma vez. O bot para de aceitar novos eventos, interrompe o monitor de notícias, solicita cancelamento das sessões de música e clipes, aguarda operações em curso e fecha Discord e SQLite. Há um prazo global de 20 segundos; se for excedido, o processo termina com erro e podem restar temporários. Aguarde o encerramento antes de reiniciar ou fazer backup do banco. O encerramento completo de subprocessos externos depende do sistema operacional.
 
 ## Comandos
 
@@ -194,7 +200,25 @@ Para encerrar, pressione **Ctrl+C**. O bot local fica disponível enquanto o pro
 
 O `.gitignore` exclui `.env`, `node_modules/` e os arquivos locais do SQLite. Para transferir os dados do servidor, pare o bot e faça backup do banco antes de mover a instalação. Clonar o repositório cria uma instalação sem esses dados.
 
-Se a pasta `tests/` estiver presente, execute `node --test` para rodar os testes. O script `npm test` do projeto ainda não está configurado.
+### Verificações de manutenção
+
+```sh
+npm run check
+npm test
+```
+
+`check` valida a sintaxe dos arquivos JavaScript do projeto. `test` executa a suíte completa do Node.js (também disponível por `node --test`). Alguns testes precisam das dependências nativas e dos assets reais do repositório. Não é necessário conectar o bot ao Discord para rodar a suíte automatizada. Para testes funcionais, prefira uma aplicação separada de produção.
+
+As configurações de ESLint e Prettier são opcionais e não acrescentam dependências ao bot. Para verificar os arquivos novos de manutenção sem modificar o código, use:
+
+```sh
+npm exec --package=eslint@9 -- eslint index.js deploy-commands.js utils/runtimeConfig.js utils/moduleLoader.js utils/lifecycle.js scripts/check.js
+npm exec --package=prettier@3 -- prettier --check index.js deploy-commands.js utils/runtimeConfig.js utils/moduleLoader.js utils/lifecycle.js scripts/check.js
+```
+
+Esses comandos podem baixar as ferramentas do npm. O formatador pode reportar diferenças; use `--write` somente nos arquivos que deseja alterar, após revisar o Git diff. Não é necessário reformatar o projeto inteiro. A formatação do auto-kick não faz parte da atualização.
+
+Não inclua `.env`, arquivos SQLite (inclusive `-wal` e `-shm`), backups ou tokens no Git. Com o bot parado, copie a pasta `database/` para um local privado. O script legado `db:migrate` só deve ser utilizado se o arquivo de migração correspondente estiver presente e após backup; não é necessário para iniciar uma instalação atual.
 
 ## Licença
 

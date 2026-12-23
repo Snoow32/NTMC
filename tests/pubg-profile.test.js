@@ -1,3 +1,4 @@
+const { limparCacheApis } = require("../utils/apiCache");
 const {test,afterEach,beforeEach} = require("node:test");
 const assert = require("node:assert/strict");
 const {montarPerfil} = require("../services/pubgCard");
@@ -7,6 +8,7 @@ const original = global.fetch, key = process.env.PUBG_API_KEY;
 const stats = {roundsPlayed:120,kills:324,wins:12,headshotKills:81,damageDealt:42120,top10s:54,assists:98,longestKill:487};
 let respostas;
 beforeEach(()=>{
+  limparCacheApis();
   limparCacheTemporada();
   process.env.PUBG_API_KEY="teste";
   respostas=[

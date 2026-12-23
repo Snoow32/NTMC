@@ -27,6 +27,8 @@ const LIMITE_NOTICIAS = 50;
 // Limita a memoria retida em cada verificacao, sem cache permanente.
 const MAX_CACHE_IMAGENS = 32 * 1024 * 1024;
 let monitorIniciado = false;
+let monitorEncerrado = false;
+let timerMonitor = null;
 let verificacaoEmAndamento = null;
 const travasGuild = new Map();
 
@@ -820,7 +822,7 @@ function mesmaConfig(atual, esperada) {
 }
 
 async function processarGuild(client, guild, noticias, obterImagem, pubgNews) {
-  if (!pubgNews?.active || !pubgNews.channelId || !noticias.length) return;
+  if (monitorEncerrado || !pubgNews?.active || !pubgNews.channelId || !noticias.length) return;
   const maisRecente = noticias[0];
   const indice = noticias.findIndex(n => String(n.gid) === String(pubgNews.lastNewsId));
   if (indice === 0) return;
@@ -828,7 +830,7 @@ async function processarGuild(client, guild, noticias, obterImagem, pubgNews) {
     // Mantem a politica original: baseline ausente/antigo nao gera enxurrada de noticias.
     await comTravaPubgNews(guild.id, async () => {
       const { pubgNews: atual } = await getGuildConfig(guild.id);
-      if (mesmaConfig(atual, pubgNews)) await salvarUltimoId(guild.id, maisRecente.gid);
+      if (!monitorEncerrado && mesmaConfig(atual, pubgNews)) await salvarUltimoId(guild.id, maisRecente.gid);
     });
     return;
   }
@@ -842,7 +844,7 @@ async function processarGuild(client, guild, noticias, obterImagem, pubgNews) {
     try {
       const enviado = await comTravaPubgNews(guild.id, async () => {
         const { pubgNews: atual } = await getGuildConfig(guild.id);
-        if (!mesmaConfig(atual, esperada)) return false;
+        if (monitorEncerrado || !mesmaConfig(atual, esperada)) return false;
         await enviarNoticiaPubg(canal, noticia, "📰 **Nova notícia do PUBG!**", obterImagem);
         // Avanca o cursor somente quando a mensagem for enviada.
         await salvarUltimoId(guild.id, noticia.gid);
@@ -862,6 +864,7 @@ async function executarVerificacao(client) {
   // consulta nao pode fazer o monitor voltar a um baseline mais antigo.
   const servidores = [];
   for (const guild of client.guilds.cache.values()) {
+    if (monitorEncerrado) return;
     try {
       const { pubgNews } = await getGuildConfig(guild.id);
       if (pubgNews?.active && pubgNews.channelId) servidores.push([guild, { ...pubgNews }]);
@@ -869,7 +872,7 @@ async function executarVerificacao(client) {
       console.error(`Erro ao consultar configuracao de PUBG News no servidor ${guild.id}:`, error.message);
     }
   }
-  if (!servidores.length) return;
+  if (monitorEncerrado || !servidores.length) return;
   let noticias;
   try {
     noticias = await buscarNoticiasPubg(LIMITE_NOTICIAS, 1400);
@@ -877,9 +880,10 @@ async function executarVerificacao(client) {
     console.error("Erro ao consultar noticias do PUBG na Steam:", error.message);
     return;
   }
-  if (!noticias.length) return;
+  if (monitorEncerrado || !noticias.length) return;
   const obterImagem = criarCacheImagens();
   for (const [guild, pubgNews] of servidores) {
+    if (monitorEncerrado) return;
     try {
       await processarGuild(client, guild, noticias, obterImagem, pubgNews);
     } catch (error) {
@@ -890,6 +894,7 @@ async function executarVerificacao(client) {
 
 // Single flight: tick, inicializacao ou chamada manual compartilham o ciclo.
 function verificarPubgNews(client) {
+  if (monitorEncerrado) return Promise.resolve();
   if (!verificacaoEmAndamento) {
     verificacaoEmAndamento = executarVerificacao(client).finally(() => {
       verificacaoEmAndamento = null;
@@ -906,7 +911,7 @@ async function iniciarMonitorPubgNews(
   client,
 ) {
   if (
-    monitorIniciado
+    monitorIniciado || monitorEncerrado
   ) {
     return;
   }
@@ -919,8 +924,10 @@ async function iniciarMonitorPubgNews(
     console.error("Erro na primeira verificacao de PUBG News:", error.message);
   });
 
+  // O ready pode terminar depois de um pedido de encerramento.
+  if (monitorEncerrado) return;
   // Depois, a cada 30 minutos.
-  setInterval(
+  timerMonitor = setInterval(
     () => {
       verificarPubgNews(
         client,
@@ -937,9 +944,19 @@ async function iniciarMonitorPubgNews(
     INTERVALO_VERIFICACAO,
   );
 
+  timerMonitor.unref?.();
+
   console.log(
     "📰 Monitor de notícias do PUBG iniciado (verificação a cada 30 minutos).",
   );
+}
+
+// Impede novos ciclos e aguarda o ciclo atual, inclusive gravação do cursor.
+function pararMonitorPubgNews() {
+  monitorEncerrado = true;
+  if (timerMonitor !== null) clearInterval(timerMonitor);
+  timerMonitor = null;
+  return verificacaoEmAndamento ?? Promise.resolve();
 }
 
 // ==================================================
@@ -955,4 +972,5 @@ module.exports = {
   comTravaPubgNews,
   verificarPubgNews,
   iniciarMonitorPubgNews,
+  pararMonitorPubgNews,
 };

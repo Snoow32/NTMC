@@ -1,43 +1,19 @@
-const path = require("node:path");
-let Canvas, arte;
-const pasta = path.join(__dirname, "../assets/pubg");
+const { obterRecursos, criarDesenho, normalizarNome } = require("./canvasResources");
 const ouro = "#ffbb0b", branco = "#fffaf0", cinza = "#c1c3bc";
 
-async function recursos() {
-  if (!arte) {
-    try { Canvas = require("@napi-rs/canvas"); }
-    catch (e) {
-      if (e.code !== "MODULE_NOT_FOUND") throw e;
-      Canvas = require("canvas");
-    }
-    const arquivo = path.join(pasta,"BarlowCondensed_700Bold.ttf");
-    if (Canvas.registerFont) Canvas.registerFont(arquivo,{family:"NTMCRank",weight:"bold"});
-    else Canvas.GlobalFonts.registerFromPath(arquivo,"NTMCRank");
-    arte = Canvas.loadImage(path.join(pasta,"survivor.png")).catch(e => { arte = null; throw e; });
-  }
-  return arte;
-}
 
 async function criarRanking(ranking, regras) {
-  const arte = await recursos();
+  if (!Array.isArray(ranking) || ranking.length < 1 || ranking.length > 10) {
+    throw new Error("Ranking deve conter de 1 a 10 jogadores");
+  }
+  const { Canvas, imagem: arte, familia } = await obterRecursos("pubg");
   const n = ranking.length;
   const lider = ranking[0];
   const passo = n <= 3 ? 108 : n <= 6 ? 92 : 82;
   const altura = Math.max(640, 364 + n * passo);
   const tela = Canvas.createCanvas(1440,altura);
   const c = tela.getContext("2d");
-  function bloco(x,y,w,a,cor) {
-    c.fillStyle=cor; c.fillRect(x,y,w,a);
-  }
-  function texto(t,x,y,tam,cor,max,align="left") {
-    c.font='bold '+tam+'px "NTMCRank"';
-    c.fillStyle=cor; c.textAlign=align;
-    c.fillText(String(t),x,y,max);
-  }
-  function faixa(x,y,w,a) {
-    c.fillStyle=ouro; c.beginPath(); c.moveTo(x,y); c.lineTo(x+w,y);
-    c.lineTo(x+w-16,y+a); c.lineTo(x-16,y+a); c.closePath(); c.fill();
-  }
+  const { bloco, texto, faixa } = criarDesenho(c, familia, ouro);
   const fundo="#171816", escuro="#10110f", painel="#292b28";
   const fmt = n => n.toLocaleString("pt-BR");
   function trofeu(x,y) {
@@ -64,7 +40,7 @@ async function criarRanking(ranking, regras) {
   const yLider = 396 + Math.max(0,altura-690)*0.13;
   trofeu(105,yLider-11);
   texto("1º LUGAR",143,yLider,39,ouro,199);
-  texto(lider.nick,195,yLider+78,72,branco,346,"center");
+  texto(normalizarNome(lider.nick),195,yLider+78,72,branco,346,"center");
   texto(fmt(lider.pontos),195,yLider+171,100,ouro,345,"center");
   texto("PONTOS",195,yLider+212,31,cinza,300,"center");
   if (altura>=820) {
@@ -108,7 +84,7 @@ async function criarRanking(ranking, regras) {
     }
     texto(i+1,485,meio+12,36,i<3?escuro:cinza,53,"center");
     const base=meio+tamanho*0.35;
-    texto(j.nick,558,base,tamanho,i===0?ouro:branco,289);
+    texto(normalizarNome(j.nick),558,base,tamanho,i===0?ouro:branco,289);
     texto(fmt(j.kills),952,base,tamanho,branco,150,"center");
     texto(fmt(j.vitorias),1140,base,tamanho,branco,135,"center");
     bloco(1228,y+16,2,h-32,"#545348");

@@ -1,6 +1,6 @@
 const { Events, AttachmentBuilder } = require("discord.js");
 
-const Canvas = require("canvas");
+const { criarCartaoWelcome } = require("../services/welcomeCard");
 
 const { getGuildConfig } = require("../database/configManager");
 
@@ -106,108 +106,30 @@ module.exports = {
       return;
     }
 
-    const canvas = Canvas.createCanvas(
-      450,
-
-      250,
-    );
-
-    const ctx = canvas.getContext("2d");
-
-    ctx.clearRect(
-      0,
-
-      0,
-
-      canvas.width,
-
-      canvas.height,
-    );
-
-    const avatarURL = member.user.displayAvatarURL({
-      extension: "png",
-
-      size: 256,
-    });
-
-    const avatar = await Canvas.loadImage(avatarURL);
-
-    ctx.save();
-
-    ctx.beginPath();
-
-    ctx.arc(
-      225,
-
-      75,
-
-      60,
-
-      0,
-
-      Math.PI * 2,
-
-      true,
-    );
-
-    ctx.closePath();
-
-    ctx.clip();
-
-    ctx.drawImage(
-      avatar,
-
-      165,
-
-      15,
-
-      120,
-
-      120,
-    );
-
-    ctx.restore();
-
-    ctx.font = "32px sans-serif";
-
-    ctx.fillStyle = "#ffffff";
-
-    ctx.textAlign = "center";
-
-    ctx.fillText(
-      "Bem-vindo(a),",
-
-      225,
-
-      165,
-    );
-
-    ctx.font = "bold 42px sans-serif";
-
-    ctx.fillStyle = "#ffffff";
-
-    ctx.fillText(
-      `${member.user.displayName}!`,
-
-      225,
-
-      215,
-    );
-
-    const attachment = new AttachmentBuilder(
-      canvas.toBuffer("image/png"),
-
-      {
-        name: "welcome-image.png",
-      },
-    );
-
-    await channel.send({
+    const mensagem = {
       content: `🎉 Olá <@${member.id}>, seja bem-vindo(a) ao servidor!`,
-
-      files: [attachment],
       // Preserva a notificação de boas-vindas apenas para o novo membro.
       allowedMentions: { parse: [], users: [member.id], repliedUser: false },
-    });
+    };
+
+    let attachment;
+    try {
+      attachment = new AttachmentBuilder(await criarCartaoWelcome(member.user), {
+        name: "welcome-image.png",
+      });
+    } catch (erro) {
+      console.warn("[welcome] cartão indisponível", erro.code ?? erro.name);
+      return channel.send(mensagem);
+    }
+
+    try {
+      return await channel.send({ ...mensagem, files: [attachment] });
+    } catch (erro) {
+      // Reenvia sem imagem apenas se o Discord rejeitou o anexo/permissão.
+      // Erros de rede são ambíguos e não devem provocar notificações duplicadas.
+      if (![50013, 40005, 50035].includes(Number(erro.code)) && erro.status !== 413) throw erro;
+      console.warn("[welcome] envio com imagem recusado", erro.code ?? erro.status);
+      return channel.send(mensagem);
+    }
   },
 };

@@ -1,42 +1,15 @@
-const path = require("node:path");
-let Canvas, arte;
-const pasta = path.join(__dirname, "../assets/pubg");
+const { obterRecursos, criarDesenho, normalizarNome } = require("./canvasResources");
 const ouro = "#ffbb0b", branco = "#fffaf0", cinza = "#c1c3bc";
 
-async function recursos() {
-  if (!arte) {
-    try { Canvas = require("@napi-rs/canvas"); }
-    catch (e) {
-      if (e.code !== "MODULE_NOT_FOUND") throw e;
-      Canvas = require("canvas");
-    }
-    const arquivo = path.join(pasta,"BarlowCondensed_700Bold.ttf");
-    if (Canvas.registerFont) Canvas.registerFont(arquivo,{family:"NTMCPubg",weight:"bold"});
-    else Canvas.GlobalFonts.registerFromPath(arquivo,"NTMCPubg");
-    arte = Canvas.loadImage(path.join(pasta,"survivor.png")).catch(e => { arte = null; throw e; });
-  }
-  return arte;
-}
 
 async function criarCartao(perfil) {
-  const imagem = await recursos();
+  const { Canvas, imagem, familia } = await obterRecursos("pubg");
   const [[kdLabel,kdValor],...outros] = perfil.campos;
   const linhas = 3;
   const h = 730;
   const tela = Canvas.createCanvas(1280,h);
   const c = tela.getContext("2d");
-  function bloco(x,y,w,altura,cor) {
-    c.fillStyle=cor; c.fillRect(x,y,w,altura);
-  }
-  function texto(t,x,y,tamanho,cor,max,align="left") {
-    c.font = 'bold ' + tamanho + 'px "NTMCPubg"';
-    c.fillStyle=cor; c.textAlign=align;
-    c.fillText(t,x,y,max);
-  }
-  function faixa(x,y,w,altura,cor) {
-    c.fillStyle=cor; c.beginPath(); c.moveTo(x,y); c.lineTo(x+w,y);
-    c.lineTo(x+w-16,y+altura); c.lineTo(x-16,y+altura); c.closePath(); c.fill();
-  }
+  const { bloco, texto, faixa } = criarDesenho(c, familia, ouro);
   bloco(0,0,1280,h,"#171816");
   const lado=422;
   c.drawImage(imagem,0,0,lado,lado);
@@ -54,8 +27,7 @@ async function criarCartao(perfil) {
   texto("PUBG: BATTLEGROUNDS",716,67,31,cinza,316);
   for(let i=0;i<3;i++) faixa(1104+i*15,41,9,29,ouro);
   texto("NTMC",1241,69,37,branco,92,"right");
-  let nome=String(perfil.nome).replace(/[\r\n\t\u202a-\u202e\u2066-\u2069]/g," ").trim();
-  if(Array.from(nome).length>32) nome=Array.from(nome).slice(0,31).join("")+"…";
+  const nome = normalizarNome(perfil.nome);
   texto(nome,465,164,84,branco,766);
   for(let r=0;r<linhas;r++) {
     const linha=outros.slice(3*r,3*r+3);

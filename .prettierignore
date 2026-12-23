@@ -1,0 +1,12 @@
+node_modules/
+assets/
+bin/
+coverage/
+backup*/
+package-lock.json
+*.db
+*.db-*
+.env
+# Módulos de auto-kick mantidos fora desta etapa.
+commands/autokick.js
+events/voiceStateUpdate.js

@@ -5,9 +5,7 @@ const {
   version: discordJsVersion,
 } = require("discord.js");
 
-const {
-  fetchComTimeout,
-} = require("../utils/fetchComTimeout");
+const { consultarStatus } = require("../services/apiStatus");
 
 // ==================================================
 // FORMATA LATÊNCIA
@@ -33,29 +31,8 @@ function formatarLatencia(
 // ==================================================
 
 async function verificarDiscord() {
-  const inicio =
-    Date.now();
-
   try {
-    const resposta =
-      await fetchComTimeout(
-        "https://discordstatus.com/api/v2/status.json",
-      );
-
-    const latencia =
-      Date.now() -
-      inicio;
-
-    if (
-      !resposta.ok
-    ) {
-      throw new Error(
-        `HTTP ${resposta.status}`,
-      );
-    }
-
-    const dados =
-      await resposta.json();
+    const { latencia, dados } = await consultarStatus("discord");
 
     const indicador =
       dados.status
@@ -147,35 +124,8 @@ async function verificarDiscord() {
 // ==================================================
 
 async function verificarSteam() {
-  const inicio =
-    Date.now();
-
   try {
-    const resposta =
-      await fetchComTimeout(
-        "https://api.steampowered.com/ISteamWebAPIUtil/GetServerInfo/v1/",
-      );
-
-    const latencia =
-      Date.now() -
-      inicio;
-
-    if (
-      !resposta.ok
-    ) {
-      throw new Error(
-        `HTTP ${resposta.status}`,
-      );
-    }
-
-    // ========================================
-    // TENTA LER A RESPOSTA
-    //
-    // Se a Steam devolver JSON válido,
-    // consideramos a Web API operacional.
-    // ========================================
-
-    await resposta.json();
+    const { latencia } = await consultarStatus("steam");
 
     return (
       "🟢 Web API operacional" +
@@ -202,26 +152,8 @@ async function verificarSteam() {
 // ==================================================
 
 async function verificarPubg() {
-  const inicio =
-    Date.now();
-
   try {
-    const resposta =
-      await fetchComTimeout(
-        "https://api.pubg.com/status",
-      );
-
-    const latencia =
-      Date.now() -
-      inicio;
-
-    if (
-      !resposta.ok
-    ) {
-      throw new Error(
-        `HTTP ${resposta.status}`,
-      );
-    }
+    const { latencia } = await consultarStatus("pubg");
 
     return (
       "🟢 Operacional" +
@@ -574,7 +506,7 @@ module.exports = {
           })
 
           .setDescription(
-            "Informações do bot, do servidor e dos serviços utilizados.",
+            "Informações do bot, do servidor e dos serviços utilizados. Status externo e latência da última consulta (cache de até 1 min).",
           )
 
           // ====================================

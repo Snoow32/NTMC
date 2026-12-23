@@ -1,3 +1,5 @@
+const { cacheApis, erroHTTP } = require("../utils/apiCache");
+
 const cores = [
   "#bec9d6", "#84dcff", "#658aff", "#b18aff", "#ff63ef", "#ff5764", "#ffce57",
 ];
@@ -39,16 +41,18 @@ async function consultarPremier(id) {
   const key = process.env.LEETIFY_API_KEY?.trim();
   if (!key || !/^7656119\d{10}$/.test(id)) return null;
   try {
-    const resposta = await fetch("https://api-public.cs-prod.leetify.com/v3/profile?steam64_id="+id,{
-      headers: {Authorization:"Bearer "+key, Accept:"application/json"},
-      signal: AbortSignal.timeout(4500), redirect:"error",
+    const rating = await cacheApis.consultar("leetify", "premier", [id, key], async () => {
+      const resposta = await fetch("https://api-public.cs-prod.leetify.com/v3/profile?steam64_id="+id,{
+        headers: {Authorization:"Bearer "+key, Accept:"application/json"},
+        signal: AbortSignal.timeout(4500), redirect:"error",
+      });
+      if (!resposta.ok) {
+        const erro = erroHTTP(resposta, "Leetify HTTP");
+        await resposta.body?.cancel().catch(()=>{});
+        throw erro;
+      }
+      return extrairPremier(await resposta.json(),id);
     });
-    if (!resposta.ok) {
-      await resposta.body?.cancel().catch(()=>{});
-      console.warn("[cs premier] Leetify HTTP",resposta.status);
-      return null;
-    }
-    const rating = extrairPremier(await resposta.json(),id);
     if (!rating) return null;
     try {
       rating.melhor = registrarMelhor(require("../database/database"),id,rating.melhor);
@@ -57,7 +61,7 @@ async function consultarPremier(id) {
     }
     return {...rating,url:"https://leetify.com/public/profile/"+id};
   } catch (e) {
-    console.warn("[cs premier] Consulta indisponível:",e.name);
+    console.warn("[cs premier] Consulta indisponível:",e.status ?? e.name);
     return null;
   }
 }

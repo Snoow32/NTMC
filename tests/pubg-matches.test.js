@@ -1,3 +1,4 @@
+const { limparCacheApis } = require("../utils/apiCache");
 const {test,afterEach,beforeEach}=require("node:test");
 const assert=require("node:assert/strict");
 const {resumir}=require("../services/pubgMatchesCard");
@@ -5,6 +6,7 @@ const {execute}=require("../commands/pubg/matches");
 const original=global.fetch, key=process.env.PUBG_API_KEY;
 let dados;
 beforeEach(()=>{
+  limparCacheApis();
   process.env.PUBG_API_KEY="teste";
   dados=[{modo:"squad-fpp",kills:2,dano:320,posicao:1}];
   global.fetch=async url=>{

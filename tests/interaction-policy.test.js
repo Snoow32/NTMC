@@ -240,22 +240,18 @@ test("botão de música não atua se a consulta de configuração falhar", async
 test("cliente desativa notificações de menções por padrão", () => {
   let opcoes;
   class Client { constructor(o) { opcoes = o; } login() {} }
-  carregar("index.js", {
-    dotenv: { config() {} },
-    fs: { existsSync: () => true, readdirSync: () => [] },
-    path,
-    "discord.js": { Client, GatewayIntentBits: {}, Collection: Map },
-  });
+  // Importar o ponto de entrada não inicia login ou abre o banco.
+  const { criarCliente } = require("../index");
+  criarCliente({ Client, GatewayIntentBits: {}, Collection: Map });
   assert.deepEqual(Array.from(opcoes.allowedMentions.parse), []);
   assert.equal(opcoes.allowedMentions.repliedUser, false);
 });
 
 test("boas-vindas preserva menção exclusivamente ao novo membro", async () => {
   let enviada;
-  const ctx = new Proxy({}, { get: () => () => {} });
   const evento = carregar("events/guildMemberAdd.js", {
     "discord.js": { ...discord, AttachmentBuilder: class {} },
-    canvas: { createCanvas: (width, height) => ({ width, height, getContext: () => ctx, toBuffer: () => Buffer.alloc(0) }), loadImage: async () => ({}) },
+    "../services/welcomeCard": { criarCartaoWelcome: async () => Buffer.alloc(0) },
     "../database/configManager": { getGuildConfig: async () => ({ welcome: { channelId: "welcome" } }) },
   });
   await evento.execute({ id: "novo", user: { displayName: "Jogador", displayAvatarURL: () => "avatar" },

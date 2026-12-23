@@ -74,18 +74,21 @@ module.exports = {
     if (!guildId) return privado("Este comando só funciona em servidores.");
     const limite = tentarIniciarClip(guildId, userId);
     if (!limite.permitido) {
+      if (limite.motivo === "shutdown") return privado("⚠️ O bot está encerrando. Tente novamente depois.");
       if (limite.motivo === "cooldown") return privado(`⏳ Aguarde **${limite.restante} segundos** antes de procurar outro clipe.`);
       if (limite.motivo === "guild_busy") return privado("🎬 Já existe um clipe sendo preparado neste servidor. Aguarde ele terminar.");
       return privado("⚙️ O bot já está processando o número máximo de clipes no momento. Tente novamente em alguns instantes.");
     }
+    const { signal } = limite;
     let pastaTemp, encontrado, informacoes, deferido = false;
     const fallback = motivo => editar(`${motivo}\n\n${informacoes}\n\n▶️ **Assista pela Twitch:** ${encontrado.link}`);
     try {
       await interaction.deferReply();
       deferido = true;
+      signal.throwIfAborted();
       await editar(`🔎 Procurando o jogador **${textoSeguro(nick)}** e verificando gravações recentes...`);
       const resposta = await fetchComTimeout(`https://api.pubg.com/shards/steam/players?filter[playerNames]=${encodeURIComponent(nick)}`, {
-        headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/vnd.api+json" }, redirect: "error",
+        headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/vnd.api+json" }, redirect: "error", signal,
       });
       if (!resposta.ok) {
         await resposta.body?.cancel().catch(() => {});
@@ -101,7 +104,7 @@ module.exports = {
       const accountId = jogador.id;
       if (typeof accountId !== "string" || !/^account\.[A-Za-z0-9_-]{1,128}$/.test(accountId)) throw new Error("ID de conta inválido");
       await editar(`✅ Jogador encontrado: **${textoSeguro(nomeReal)}**\n🔎 Procurando a morte mais recente com gravação disponível...`);
-      const respostaReport = await fetchComTimeout(`https://api.pubg.report/v1/players/${encodeURIComponent(accountId)}/streams`, { redirect: "error" });
+      const respostaReport = await fetchComTimeout(`https://api.pubg.report/v1/players/${encodeURIComponent(accountId)}/streams`, { redirect: "error", signal });
       if (!respostaReport.ok) {
         await respostaReport.body?.cancel().catch(() => {});
         return await editar("❌ O PUBG Report não respondeu enquanto eu procurava clipes. Tente novamente mais tarde.");
@@ -114,8 +117,10 @@ module.exports = {
       const dataHora = `<t:${Math.floor(data / 1000)}:F>`;
       informacoes = `**Jogador procurado:** ${textoSeguro(nomeReal)}\n**Quem matou:** ${assassino}\n**Momento no VOD:** ${momento}\n**Data/hora da morte:** ${dataHora}`;
       await editar(`🎯 **Clipe encontrado!**\n\n${informacoes}\n\n⌛ Baixando e preparando o clipe...`);
+      signal.throwIfAborted();
       pastaTemp = await fs.mkdtemp(path.join(os.tmpdir(), "pubg-clip-"));
-      const resultado = await prepararClipe({ pasta: pastaTemp, videoId, inicio, fim, limite: limiteAnexo(interaction.attachmentSizeLimit) });
+      const resultado = await prepararClipe({ pasta: pastaTemp, videoId, inicio, fim, limite: limiteAnexo(interaction.attachmentSizeLimit), signal });
+      signal.throwIfAborted();
       const embed = new EmbedBuilder().setTitle("🎯 Último streamer que matou você").setColor("#9146FF")
         .setDescription(`**Jogador procurado:** ${textoSeguro(nomeReal)}\n**Quem matou:** ${assassino}\n**Mapa:** ${textoSeguro(evento.Map)}\n**Modo:** ${textoSeguro(evento.Mode)}\n\n[▶ Assistir à gravação original na Twitch](${link})`)
         .addFields({ name: "⏱️ Momento no VOD", value: momento, inline: true }, { name: "🕒 Data/hora da morte", value: dataHora, inline: true },
@@ -126,6 +131,7 @@ module.exports = {
       return await interaction.editReply({ content: "🎬 **Aqui está o clipe encontrado!**", embeds: [embed], files: [attachment], allowedMentions });
     } catch (error) {
       if (!deferido) throw error;
+      if (signal.aborted) return await editar("⚠️ O bot está encerrando. O processamento do clipe foi cancelado.");
       // Não registra URLs, dados do provedor nem stderr do yt-dlp/FFmpeg.
       console.warn("[pubg clip]", error.code ?? error.name);
       if (encontrado && informacoes) {

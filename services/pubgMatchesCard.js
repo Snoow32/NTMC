@@ -1,22 +1,6 @@
-const path = require("node:path");
-let Canvas, arte;
-const pasta = path.join(__dirname, "../assets/pubg");
+const { obterRecursos, criarDesenho, normalizarNome } = require("./canvasResources");
 const ouro = "#ffbb0b", branco = "#fffaf0", cinza = "#c1c3bc";
 
-async function recursos() {
-  if (!arte) {
-    try { Canvas = require("@napi-rs/canvas"); }
-    catch (e) {
-      if (e.code !== "MODULE_NOT_FOUND") throw e;
-      Canvas = require("canvas");
-    }
-    const arquivo = path.join(pasta,"BarlowCondensed_700Bold.ttf");
-    if (Canvas.registerFont) Canvas.registerFont(arquivo,{family:"NTMCHistory",weight:"bold"});
-    else Canvas.GlobalFonts.registerFromPath(arquivo,"NTMCHistory");
-    arte = Canvas.loadImage(path.join(pasta,"survivor.png")).catch(e => { arte = null; throw e; });
-  }
-  return arte;
-}
 
 const calendario = new Intl.DateTimeFormat("pt-BR", {
   timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit",
@@ -40,21 +24,10 @@ function resumir(nome, modo, partidas, parcial = false) {
 }
 
 async function criarCartao(h) {
-  const arte = await recursos();
+  const { Canvas, imagem: arte, familia } = await obterRecursos("pubg");
   const tela = Canvas.createCanvas(1440,900);
   const c = tela.getContext("2d");
-  function bloco(x,y,w,a,cor) {
-    c.fillStyle=cor; c.fillRect(x,y,w,a);
-  }
-  function texto(t,x,y,tam,cor,max,align="left") {
-    c.font='bold '+tam+'px "NTMCHistory"';
-    c.fillStyle=cor; c.textAlign=align;
-    c.fillText(String(t),x,y,max);
-  }
-  function faixa(x,y,w,a) {
-    c.fillStyle=ouro; c.beginPath(); c.moveTo(x,y); c.lineTo(x+w,y);
-    c.lineTo(x+w-16,y+a); c.lineTo(x-16,y+a); c.closePath(); c.fill();
-  }
+  const { bloco, texto, faixa } = criarDesenho(c, familia, ouro);
   const fundo="#171816", escuro="#10110f", painel="#292b28";
   bloco(0,0,1440,900,fundo);
   bloco(0,0,390,900,escuro);
@@ -75,7 +48,7 @@ async function criarCartao(h) {
   texto("PUBG: BATTLEGROUNDS",671,68,31,cinza,340);
   for(let i=0;i<3;i++) faixa(1265+15*i,41,9,29);
   texto("NTMC",1400,70,38,branco,92,"right");
-  texto(h.nome,430,162,83,branco,570);
+  texto(normalizarNome(h.nome),430,162,83,branco,570);
   texto(h.parcial?"HISTÓRICO PARCIAL":"HISTÓRICO RECENTE",1399,151,33,h.parcial?ouro:cinza,370,"right");
   bloco(432,191,968,117,painel);
   bloco(432,191,5,117,ouro);

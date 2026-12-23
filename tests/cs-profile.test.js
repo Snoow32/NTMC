@@ -1,3 +1,4 @@
+const { limparCacheApis } = require("../utils/apiCache");
 const { test, beforeEach, afterEach } = require("node:test");
 const assert = require("node:assert/strict");
 const { buscarPerfil } = require("../services/csProfile");
@@ -7,6 +8,7 @@ const nomes = ["STEAM_API_KEY", "FACEIT_API_KEY", "LEETIFY_API_KEY"];
 const anterior = { ...process.env };
 let respostas, chamadas;
 beforeEach(() => {
+  limparCacheApis();
   for (const nome of nomes) process.env[nome] = "teste";
   chamadas = [];
   respostas = [];

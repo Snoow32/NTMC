@@ -1,13 +1,23 @@
-const { fetchComTimeout } = require("../../utils/fetchComTimeout");
+const { buscarJogadorPubg, consultarPubg, BASE: base } = require("../../services/pubgApi");
 const { resumir, criarCartao } = require("../../services/pubgMatchesCard");
-const base = "https://api.pubg.com/shards/steam";
 const allowedMentions = { parse: [] };
-const headers = { Accept: "application/vnd.api+json" };
 
 async function buscarPartida(id, jogador, modo) {
-  const resposta = await fetchComTimeout(base + "/matches/" + encodeURIComponent(id), { headers });
-  if (!resposta.ok) throw new Error("HTTP " + resposta.status);
-  const match = await resposta.json();
+  const match = await consultarPubg(base + "/matches/" + encodeURIComponent(id), null, {
+    // Guarda apenas os campos usados no gráfico, compartilhando a partida entre jogadores e modos.
+    escopo: "partida",
+    transformar: r => ({ data: { attributes: { gameMode: r?.data?.attributes?.gameMode, createdAt: r?.data?.attributes?.createdAt } },
+      included: Array.isArray(r?.included) ? r.included.filter(item => item?.type === "participant").map(item => {
+        const s = item.attributes?.stats;
+        return { type: "participant", attributes: { stats: { playerId: s?.playerId, kills: s?.kills, damageDealt: s?.damageDealt, winPlace: s?.winPlace } } };
+      }) : undefined }),
+    cachear: r => !!r?.data?.attributes?.gameMode && Number.isFinite(Date.parse(r.data.attributes.createdAt)) &&
+      Array.isArray(r.included) && r.included.some(item => item.type === "participant") &&
+      r.included.filter(item => item.type === "participant").every(item => {
+        const s = item.attributes?.stats;
+        return !!s?.playerId && Number.isFinite(s.kills) && s.kills >= 0 && Number.isFinite(s.damageDealt) && s.damageDealt >= 0;
+      }),
+  });
   const info = match.data?.attributes;
   if (!info?.gameMode) throw new Error("Modo ausente");
   if (info.gameMode !== modo) return null;
@@ -33,12 +43,7 @@ module.exports = {
     if (!nick || nick.includes(",")) return responder("Informe o nick exato de um jogador.");
     let historico;
     try {
-      const resposta = await fetchComTimeout(base+"/players?filter[playerNames]="+encodeURIComponent(nick),
-        {headers:{...headers,Authorization:"Bearer "+chave}});
-      if (resposta.status===429) return responder("Limite de consultas atingido. Tente de novo em alguns minutos.");
-      if (resposta.status===404) return responder("Jogador não encontrado na Steam.");
-      if (!resposta.ok) throw new Error("Falha ao consultar jogador");
-      const jogador = (await resposta.json()).data?.[0];
+      const jogador = await buscarJogadorPubg(nick, chave);
       if (!jogador) return responder("Jogador não encontrado na Steam.");
       const refs = jogador.relationships?.matches?.data ?? [];
       const ids = [...new Set(refs.map(ref=>ref.id).filter(Boolean))];
@@ -57,6 +62,8 @@ module.exports = {
         "Nenhuma partida recente de "+nomeModo+" encontrada para esse jogador.");
       historico=resumir(jogador.attributes.name,nomeModo,partidas,parcial);
     } catch (erro) {
+      if (erro.status === 429) return responder("Limite de consultas atingido. Tente de novo em alguns minutos.");
+      if (erro.status === 404) return responder("Jogador não encontrado na Steam.");
       console.warn("[pubg matches]",erro.name);
       return responder("Não consegui consultar o histórico do PUBG. Tente novamente mais tarde.");
     }

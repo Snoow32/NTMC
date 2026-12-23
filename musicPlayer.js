@@ -25,6 +25,15 @@ const LIMITE_ARQUIVO = 100 * 1024 * 1024;
 const musicas = new Map();
 let downloadsAtivos = 0;
 const espera = [];
+const operacoesMusicais = new Set();
+let encerrandoMusicas = false;
+
+function acompanharOperacao(tarefa) {
+  operacoesMusicais.add(tarefa);
+  const remover = () => operacoesMusicais.delete(tarefa);
+  tarefa.then(remover, remover);
+  return tarefa;
+}
 
 function erroCancelamento() {
   return Object.assign(new Error("Operação cancelada"), { name: "AbortError" });
@@ -168,14 +177,15 @@ function finalizarFaixa(dados, faixa) {
   dados.iniciando = false;
   dados.limpando = true;
   destruirRecurso(faixa.resource);
-  void limparPasta(faixa.pasta).then(() => {
+  void acompanharOperacao(limparPasta(faixa.pasta).then(() => {
     if (!sessaoAtiva(dados)) return;
     dados.limpando = false;
     void tocarProxima(dados.guildId, dados);
-  });
+  }));
 }
 
 function obterPlayer(guildId) {
+  if (encerrandoMusicas) throw new Error("Player em encerramento");
   if (musicas.has(guildId)) return musicas.get(guildId);
   const player = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Pause } });
   const dados = {
@@ -240,7 +250,11 @@ function vincularConexao(dados, conexao) {
 
 // Invalida e retira a sessão do Map antes de qualquer operação assíncrona.
 // Uma nova sessão possui outro player, outro painel e outros arquivos.
-async function encerrarSessao(dados, motivo = "stop") {
+function encerrarSessao(dados, motivo = "stop") {
+  return acompanharOperacao(encerrarSessaoInterna(dados, motivo));
+}
+
+async function encerrarSessaoInterna(dados, motivo) {
   if (!sessaoAtiva(dados)) return;
   dados.encerrado = true;
   dados.versao++;
@@ -273,7 +287,11 @@ async function encerrarSessao(dados, motivo = "stop") {
   await painel;
 }
 
-async function tocarProxima(guildId, dados = musicas.get(guildId)) {
+function tocarProxima(guildId, dados = musicas.get(guildId)) {
+  return acompanharOperacao(tocarProximaInterna(guildId, dados));
+}
+
+async function tocarProximaInterna(guildId, dados) {
   if (!sessaoAtiva(dados) || dados.faixa || dados.limpando) return;
   if (!dados.fila.length) {
     atualizarInatividade(dados);
@@ -355,7 +373,15 @@ async function tocarProxima(guildId, dados = musicas.get(guildId)) {
   }
 }
 
+// Inclui operações de sessões já retiradas do Map por um STOP anterior.
+async function encerrarMusicas() {
+  encerrandoMusicas = true;
+  await Promise.allSettled([...musicas.values()].map(dados => encerrarSessao(dados, "encerramento")));
+  while (operacoesMusicais.size) await Promise.allSettled([...operacoesMusicais]);
+}
+
 module.exports = {
+  encerrarMusicas,
   obterPlayer, tocarProxima, cancelarDownloadAtual, musicas, sessaoAtiva,
   encerrarSessao, vincularConexao, atualizarInatividade, LIMITE_DURACAO_SEG,
 };

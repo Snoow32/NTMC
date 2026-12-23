@@ -1,19 +1,8 @@
-const { fetchComTimeout } = require("../../utils/fetchComTimeout");
+const { buscarJogadorPubg, consultarPubg, BASE } = require("../../services/pubgApi");
 const { obterTemporadaAtual } = require("../../services/pubgSeason");
 const { montarPerfil, criarCartao } = require("../../services/pubgCard");
 
-const base = "https://api.pubg.com/shards/steam/players";
 const allowedMentions = { parse: [] };
-
-async function consultar(url, apiKey) {
-  const resposta = await fetchComTimeout(url, {
-    headers: { Authorization: "Bearer " + apiKey, Accept: "application/vnd.api+json" },
-  });
-  if (!resposta.ok) {
-    throw Object.assign(new Error("PUBG HTTP"), { status: resposta.status });
-  }
-  return (await resposta.json()).data;
-}
 
 // O comando e as opções já são registrados em commands/pubg.js.
 module.exports = {
@@ -29,15 +18,16 @@ module.exports = {
     let perfil;
     let etapa = "jogador";
     try {
-      const jogadores = await consultar(base + "?filter[playerNames]=" + encodeURIComponent(nick), apiKey);
-      if (!jogadores?.length) return ausente();
-      const jogador = jogadores[0];
+      const jogador = await buscarJogadorPubg(nick, apiKey);
+      if (!jogador) return ausente();
       etapa = "temporada";
       const seasonId = await obterTemporadaAtual(apiKey);
       etapa = "estatísticas";
-      const dados = await consultar(base + "/" + encodeURIComponent(jogador.id) +
-        "/seasons/" + encodeURIComponent(seasonId), apiKey);
-      const stats = dados?.attributes?.gameModeStats?.[modo];
+      const dados = await consultarPubg(BASE + "/players/" + encodeURIComponent(jogador.id) +
+        "/seasons/" + encodeURIComponent(seasonId), apiKey, {
+        cachear: r => !!r?.data?.attributes?.gameModeStats && Object.keys(r.data.attributes.gameModeStats).length > 0,
+      });
+      const stats = dados?.data?.attributes?.gameModeStats?.[modo];
       if (!stats) return responder("Não há estatísticas disponíveis para esse modo na temporada atual.");
       perfil = montarPerfil(jogador.attributes.name, modo, seasonId, jogador.id, stats);
     } catch (erro) {

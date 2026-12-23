@@ -158,7 +158,7 @@ class Builder {
 const morte = (extra = {}) => ({ Event: "LogPlayerDeath", Victim: "Jogador", VideoID: "v123456789", TimeDiff: "01:02:03", TimeEvent: "2026-12-20T10:00:00Z", Killer: "Streamer", Map: "Erangel", Mode: "squad-fpp", MatchID: "match-id", ...extra });
 const resposta = dados => new Response(JSON.stringify(dados), { headers: { "content-type": "application/json" } });
 const jogador = { id: "account.abc123", attributes: { name: "Jogador" } };
-function ambiente({ nick = "Jogador", apiKey = "teste", jogadores = [jogador], report = { stream: [morte()] }, httpStatus, falhaDefer, falhaUpload, falhaMidia, limite = 8 * MiB } = {}) {
+function ambiente({ nick = "Jogador", apiKey = "teste", jogadores = [jogador], report = { stream: [morte()] }, httpStatus, falhaDefer, falhaUpload, falhaMidia, preparar, limite = 8 * MiB } = {}) {
   const l = novoLimiter(), chamadas = [], respostas = [], pastas = [], pedidos = [];
   const deps = {
     "discord.js": { SlashCommandBuilder: Builder, EmbedBuilder: Builder, AttachmentBuilder: Builder, MessageFlags: { Ephemeral: 64 } },
@@ -169,7 +169,7 @@ function ambiente({ nick = "Jogador", apiKey = "teste", jogadores = [jogador], r
     } },
     "../../utils/pubgClipLimiter": l,
     "../../utils/pubgClipMedia": { limiteAnexo: media.limiteAnexo, async prepararClipe(o) {
-      pedidos.push(o); if (falhaMidia) throw Object.assign(new Error("erro"), { code: falhaMidia });
+      pedidos.push(o); if (preparar) return preparar(o); if (falhaMidia) throw Object.assign(new Error("erro"), { code: falhaMidia });
       const arquivo = path.join(o.pasta, "clip.mp4"); await fs.writeFile(arquivo, "video"); return { arquivo, tamanho: 5, convertido: false };
     } },
     "node:fs/promises": { ...fs, async mkdtemp(prefix) { const p = await fs.mkdtemp(prefix); pastas.push(p); return p; } },
@@ -248,4 +248,39 @@ test("falhas de mídia preservam informações e link da Twitch, limpam pasta e 
 test("falha no upload também mantém link e não remove pasta antes do envio", async () => {
   const a = ambiente({ falhaUpload: true }); await a.rodar(); assert.match(a.respostas.at(-1).content, /Assista pela Twitch/);
   assert.equal(a.pastas.every(p => !fsSync.existsSync(p)), true); assert.equal(a.l.obterStatusClipLimiter().ativos, 0);
+});
+
+
+test("shutdown cancela reservas de clipes e aguarda finally antes de liberar", async () => {
+  const l = novoLimiter(), a = l.tentarIniciarClip("g1", "u1"), b = l.tentarIniciarClip("g2", "u2");
+  let terminou = false;
+  const fim = l.cancelarClipes().then(() => { terminou = true; });
+  assert.equal(a.signal.aborted, true); assert.equal(b.signal.aborted, true);
+  assert.equal(l.tentarIniciarClip("g3", "u3").motivo, "shutdown");
+  l.finalizarClip("g1", a.reserva); await Promise.resolve();
+  assert.equal(terminou, false);
+  l.finalizarClip("g2", b.reserva); await fim;
+  assert.equal(l.obterStatusClipLimiter().ativos, 0);
+});
+
+test("shutdown durante preparação do clipe cancela o sinal de rede e mídia e limpa pasta", async () => {
+  let iniciou;
+  const iniciado = new Promise(resolve => { iniciou = resolve; });
+  const a = ambiente({ preparar: async o => {
+    await fs.writeFile(path.join(o.pasta, "parcial.mp4"), "parcial");
+    iniciou();
+    return new Promise((_resolve, reject) => {
+      const abortar = () => reject(o.signal.reason);
+      o.signal.addEventListener("abort", abortar, { once: true });
+      if (o.signal.aborted) abortar();
+    });
+  } });
+  const p = a.rodar(); await iniciado;
+  const signal = a.pedidos[0].signal;
+  assert.equal(a.chamadas.every(c => c.opts.signal === signal), true);
+  await Promise.all([a.l.cancelarClipes(), p]);
+  assert.equal(signal.aborted, true);
+  assert.equal(a.l.obterStatusClipLimiter().ativos, 0);
+  assert.equal(a.pastas.every(p => !fsSync.existsSync(p)), true);
+  assert.match(a.respostas.at(-1).content, /encerrando/);
 });

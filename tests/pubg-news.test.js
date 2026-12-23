@@ -179,12 +179,12 @@ test("limite tambem funciona com resposta HTTP real em loopback de teste", async
 
 // Executa os modulos reais com Discord, banco e Steam simulados.
 const raiz = path.join(__dirname, "..");
-function carregar(arquivo, deps, extra = "") {
+function carregar(arquivo, deps, extra = "", timers = {}) {
   const caminho = path.join(raiz, arquivo), modulo = { exports: {} };
   vm.runInNewContext(fs.readFileSync(caminho, "utf8") + "\n" + extra, {
     module: modulo, exports: modulo.exports, console: silencio, Buffer, URL, AbortSignal,
     require(nome) { assert.ok(Object.hasOwn(deps, nome), `Dependencia inesperada: ${nome}`); return deps[nome]; },
-    setInterval: () => 1,
+    setInterval: timers.setInterval ?? (() => 1), clearInterval: timers.clearInterval ?? (() => {}),
   }, { filename: caminho });
   return modulo.exports;
 }
@@ -201,7 +201,7 @@ class Embed {
 class Attachment { constructor(buffer, options) { this.buffer = buffer; this.name = options.name; } }
 const flags = { AttachFiles: 1n, ViewChannel: 2n, SendMessages: 4n, EmbedLinks: 8n, Administrator: 16n, ManageRoles: 32n };
 const noticia = (gid = "2", overrides = {}) => ({ gid, title: `Noticia ${gid}`, contents: `[img src="${imagem}"][/img]Texto da Steam`, url: pagina, date: 1700000000, ...overrides });
-function ambiente({ noticias = [noticia("2"), noticia("1")], configs, baixar, canais = {} } = {}) {
+function ambiente({ noticias = [noticia("2"), noticia("1")], configs, baixar, canais = {}, timers } = {}) {
   const db = new Map(Object.entries(configs ?? { g1: { active: true, channelId: "c1", lastNewsId: "1" } }));
   const chamadas = { api: 0, imagem: 0, pagina: 0, updates: [], sends: [] };
   const database = {
@@ -221,7 +221,7 @@ function ambiente({ noticias = [noticia("2"), noticia("1")], configs, baixar, ca
   const discord = { EmbedBuilder: Embed, AttachmentBuilder: Attachment, PermissionFlagsBits: flags };
   const svc = carregar("services/pubgNews.js", {
     "discord.js": discord, "../utils/steamNewsHttp": { baixarSteam: steam, validarUrlSteam }, "../database/configManager": database,
-  }, "module.exports.criarCacheImagens = criarCacheImagens;");
+  }, "module.exports.criarCacheImagens = criarCacheImagens;", timers);
   const channels = new Map();
   for (const [guildId, cfg] of db) channels.set(cfg.channelId, {
     id: cfg.channelId, guildId, guild: { members: { me: {} } }, isTextBased: () => true,
@@ -467,4 +467,39 @@ test("transporte HTTPS real do modulo usa lookup protegido, IPv4 e sinal", async
   assert.equal(opcoes.headers["Accept-Encoding"], "identity");
   assert.ok(opcoes.signal);
   await assert.rejects(new Promise((resolve, reject) => opcoes.lookup("clan.akamai.steamstatic.com", {}, (err, ip) => err ? reject(err) : resolve(ip))), /DNS Steam/);
+});
+
+
+test("shutdown limpa o intervalo do monitor e impede novos ciclos", async () => {
+  let callback, removido;
+  const timer = { unref() {} };
+  const a = ambiente({ timers: { setInterval(fn) { callback = fn; return timer; }, clearInterval(t) { removido = t; } } });
+  await a.svc.iniciarMonitorPubgNews(a.client);
+  assert.equal(a.chamadas.api, 1);
+  await a.svc.pararMonitorPubgNews();
+  assert.equal(removido, timer);
+  callback();
+  await a.svc.verificarPubgNews(a.client);
+  await a.svc.iniciarMonitorPubgNews(a.client);
+  assert.equal(a.chamadas.api, 1);
+});
+
+test("shutdown durante primeira consulta aguarda o ciclo e não cria intervalo ou publica", async () => {
+  let liberar, iniciou, intervalos = 0;
+  const iniciado = new Promise(resolve => { iniciou = resolve; });
+  const a = ambiente({ baixar: async (_url, tipo) => {
+    assert.equal(tipo, "api");
+    iniciou();
+    return new Promise(resolve => { liberar = resolve; });
+  }, timers: { setInterval() { intervalos++; return 1; } } });
+  const p = a.svc.iniciarMonitorPubgNews(a.client);
+  await iniciado;
+  let encerrou = false;
+  const parar = a.svc.pararMonitorPubgNews().then(() => { encerrou = true; });
+  await Promise.resolve();
+  assert.equal(encerrou, false);
+  liberar({ buffer: Buffer.from(JSON.stringify({ appnews: { newsitems: [noticia("2"), noticia("1")] } })), mime: "application/json" });
+  await Promise.all([p, parar]);
+  assert.equal(intervalos, 0);
+  assert.equal(a.chamadas.sends.length, 0);
 });

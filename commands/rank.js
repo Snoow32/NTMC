@@ -9,6 +9,8 @@ const {
   fetchComTimeout,
 } = require("../utils/fetchComTimeout");
 
+const { buscarJogadorPubg, consultarPubg } = require("../services/pubgApi");
+
 const {
   obterTemporadaAtual,
 } = require("../services/pubgSeason");
@@ -47,76 +49,13 @@ const MODOS_RANK = [
 // HEADERS PUBG
 // ==================================================
 
-function criarHeaders(
-  apiKey,
-) {
-  return {
-    Authorization:
-      `Bearer ${apiKey}`,
-
-    Accept:
-      "application/vnd.api+json",
-  };
-}
-
-
-// ==================================================
-// PROCURA JOGADOR PELO NICK
-// ==================================================
-
-async function buscarJogador(
-  nick,
-  apiKey,
-) {
-  const nickCodificado =
-    encodeURIComponent(
-      nick,
-    );
-
-
-  const resposta =
-    await fetchComTimeout(
-      "https://api.pubg.com/shards/steam/players" +
-        `?filter[playerNames]=${nickCodificado}`,
-
-      {
-        headers:
-          criarHeaders(
-            apiKey,
-          ),
-      },
-    );
-
-
-  if (
-    resposta.status ===
-    404
-  ) {
-    return null;
+async function buscarJogador(nick, apiKey) {
+  try {
+    return await buscarJogadorPubg(nick, apiKey, fetchComTimeout);
+  } catch (erro) {
+    if (erro.status === 404) return null;
+    throw erro;
   }
-
-
-  if (
-    !resposta.ok
-  ) {
-    throw new Error(
-      `Erro ao procurar jogador: HTTP ${resposta.status}`,
-    );
-  }
-
-
-  const dados =
-    await resposta.json();
-
-
-  if (
-    !dados.data?.length
-  ) {
-    return null;
-  }
-
-
-  return dados.data[0];
 }
 
 
@@ -197,61 +136,26 @@ async function buscarStatsModoBatch(
       modo,
     )}/players` +
 
-    `?filter[playerIds]=${ids.join(
-      ",",
-    )}`;
+    `?filter[playerIds]=${[...ids].sort().map(encodeURIComponent).join(",")}`;
 
 
   // ==========================================
   // REQUEST
   // ==========================================
 
-  const resposta =
-    await fetchComTimeout(
-      url,
-
-      {
-        headers:
-          criarHeaders(
-            apiKey,
-          ),
-      },
-    );
-
-
-  // ==========================================
-  // RATE LIMIT
-  // ==========================================
-
-  if (
-    resposta.status ===
-    429
-  ) {
-    throw new Error(
-      `Rate limit atingido ao consultar ${modo}.`,
-    );
-  }
-
-
-  // ==========================================
-  // OUTRO ERRO HTTP
-  // ==========================================
-
-  if (
-    !resposta.ok
-  ) {
-    throw new Error(
-      `Erro no batch ${modo}: HTTP ${resposta.status}`,
-    );
-  }
-
-
-  // ==========================================
-  // JSON
-  // ==========================================
-
-  const dados =
-    await resposta.json();
+  const dados = await consultarPubg(url, apiKey, {
+    fetcher: fetchComTimeout,
+    // Respostas parciais podem ser exibidas como antes, mas não entram no cache.
+    cachear: r => {
+      const itens = Array.isArray(r?.data) ? r.data : r?.data ? [r.data] : [];
+      const completos = new Set(itens.filter(item => {
+        const stats = item.attributes?.gameModeStats?.[modo] ?? item.attributes?.stats;
+        return stats && [stats.kills, stats.wins, stats.roundsPlayed].every(v =>
+          v != null && v !== "" && Number.isFinite(Number(v)) && Number(v) >= 0);
+      }).map(item => item.relationships?.player?.data?.id ?? item.id));
+      return ids.every(id => completos.has(id));
+    },
+  });
 
 
   // ==========================================
@@ -1614,6 +1518,7 @@ module.exports = {
       } catch (
         error
       ) {
+        if (error.status === 429) return interaction.editReply("⚠️ Limite de consultas do PUBG atingido. Tente novamente em alguns instantes.");
         console.error(
           "Erro no /rank top:",
           error,

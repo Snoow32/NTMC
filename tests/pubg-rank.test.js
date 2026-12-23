@@ -1,4 +1,6 @@
-const {test}=require("node:test");
+const {test,beforeEach}=require("node:test");
+const { limparCacheApis } = require("../utils/apiCache");
+beforeEach(limparCacheApis);
 const assert=require("node:assert/strict");
 const fs=require("node:fs");
 const arquivo=require.resolve("../commands/rank");

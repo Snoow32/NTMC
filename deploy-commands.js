@@ -1,29 +1,39 @@
-require("dotenv").config();
-const { REST, Routes } = require("discord.js");
-const fs = require("fs");
-const path = require("path");
+const path = require("node:path");
+const { carregarAmbiente, validarAmbiente, erroSeguro } = require("./utils/runtimeConfig");
+const { carregarComandos, serializarComandos } = require("./utils/moduleLoader");
 
-const commands = [];
-const commandsPath = path.join(__dirname, "commands");
-const commandFiles = fs
-  .readdirSync(commandsPath)
-  .filter((file) => file.endsWith(".js"));
-
-for (const file of commandFiles) {
-  const command = require(path.join(commandsPath, file));
-  commands.push(command.data.toJSON());
+// Não acessa o Discord até a validação de todos os comandos e credenciais.
+async function registrarComandos({ env = process.env, discord, carregar = carregarComandos } = {}) {
+  const { token, clientId } = validarAmbiente(env, { deploy: true });
+  const comandos = serializarComandos(carregar(path.join(__dirname, "commands")));
+  const { REST, Routes } = discord ?? require("discord.js");
+  const rest = new REST({ version: "10" }).setToken(token);
+  await rest.put(Routes.applicationCommands(clientId), { body: comandos });
+  return comandos.length;
 }
 
-const rest = new REST({ version: "10" }).setToken(process.env.DISCORD_TOKEN);
-
-const CLIENT_ID = process.env.CLIENT_ID;
-
-(async () => {
+async function main() {
   try {
-    console.log(`✅ Atualizado ${commands.length} comandos e inicializando`);
-    await rest.put(Routes.applicationCommands(CLIENT_ID), { body: commands });
-    console.log("✅ Comandos registrados com sucesso!");
+    process.chdir(__dirname);
+    carregarAmbiente(__dirname);
+    console.log("Registrando comandos globais do NTMC...");
+    const total = await registrarComandos();
+    console.log(`Comandos registrados com sucesso! (${total})`);
   } catch (error) {
-    console.error(error);
+    console.error(`Falha no registro dos comandos: ${erroSeguro(error)}.`);
+    process.exitCode = 1;
+  } finally {
+    // O import dos comandos pode abrir o SQLite; não abrir outro banco só para fechar.
+    const modulo = require.cache[require.resolve("./database/database")];
+    if (modulo?.exports?.open) modulo.exports.close();
   }
-})();
+}
+
+if (require.main === module) {
+  main().catch((error) => {
+    console.error(`Falha no deploy: ${erroSeguro(error)}.`);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { registrarComandos };
