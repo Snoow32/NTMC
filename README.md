@@ -4,6 +4,9 @@ DISCORD APP NTMC. Consulte estatísticas, acompanhe o ranking do servidor, repro
 
 [Instalação](#1-baixar-o-projeto) · [Discord](#2-configurar-o-discord) · [Configuração local](#3-instalar-as-dependências-e-criar-o-env) · [Música](#4-configurar-música-opcional) · [Execução](#5-iniciar-e-validar) · [Comandos](#comandos)
 
+> [!IMPORTANT]
+> Antes de iniciar o app, faça uma validação geral com o comando `node --test`.
+
 ## 1. Baixar o projeto
 
 Instale o [Node.js 24 LTS com npm](https://nodejs.org/en/download). O projeto declara Node.js 22 ou superior, mas a dependência de voz exige pelo menos **22.12.0**. Use o [Git](https://git-scm.com/downloads) para clonar ou baixe o ZIP pelo GitHub.

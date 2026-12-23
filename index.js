@@ -4,6 +4,9 @@ const path = require("path");
 const { Client, GatewayIntentBits, Collection } = require("discord.js");
 
 const client = new Client({
+  // Menções não devem disparar notificações por padrão.
+  // Recursos que precisam notificar alguém devem declarar a exceção.
+  allowedMentions: { parse: [], repliedUser: false },
   intents: [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMessages,

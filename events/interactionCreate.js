@@ -7,6 +7,12 @@ const {
   getGuildConfig,
 } = require("../database/configManager");
 
+const {
+  erroPermissao,
+  canalBloqueado,
+  ehDesbloqueio,
+} = require("../utils/interactionPolicy");
+
 module.exports = {
   name:
     Events.InteractionCreate,
@@ -51,6 +57,23 @@ module.exports = {
           interaction.customId ===
             "mod_kick"
         ) {
+          const erro = erroPermissao(interaction);
+          if (erro) {
+            return interaction.reply({
+              content: erro,
+              flags: MessageFlags.Ephemeral,
+            });
+          }
+
+          // O canal pode ter sido bloqueado enquanto o modal estava aberto.
+          const config = await getGuildConfig(interaction.guildId);
+          if (canalBloqueado(config, interaction.channelId)) {
+            return interaction.reply({
+              content: "🚫 O uso do bot está bloqueado neste canal.",
+              flags: MessageFlags.Ephemeral,
+            });
+          }
+
           const command =
             interaction.client
               .commands
@@ -160,33 +183,23 @@ module.exports = {
     // ==================================================
 
     try {
-      const config =
-        await getGuildConfig(
-          interaction.guild.id,
-        );
+      // As permissões padrão dos slash commands podem ser personalizadas
+      // no Discord. A política do NTMC também é aplicada na execução.
+      const erro = erroPermissao(interaction);
+      if (erro) {
+        return interaction.reply({
+          content: erro,
+          flags: MessageFlags.Ephemeral,
+        });
+      }
 
-      const bloqueados =
-        Array.isArray(
-          config.blockChannels,
-        )
-          ? config.blockChannels
-          : [];
+      const config = await getGuildConfig(interaction.guildId);
 
-      // ==========================================
-      // CANAL BLOQUEADO
-      // ==========================================
-
-      // Permite /mod unblock mesmo em canais bloqueados
-      const ehUnblock =
-        interaction.commandName === "mod" &&
-        interaction.options.getSubcommand() === "unblock";
-
+      // Apenas um administrador autorizado pode usar /mod unblock
+      // mesmo quando o canal atual está bloqueado.
       if (
-        interaction.channelId &&
-        bloqueados.includes(
-          interaction.channelId,
-        ) &&
-        !ehUnblock
+        canalBloqueado(config, interaction.channelId) &&
+        !ehDesbloqueio(interaction)
       ) {
         return interaction.reply({
           content:

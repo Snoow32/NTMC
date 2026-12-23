@@ -206,6 +206,8 @@ module.exports = {
       content: `🎉 Olá <@${member.id}>, seja bem-vindo(a) ao servidor!`,
 
       files: [attachment],
+      // Preserva a notificação de boas-vindas apenas para o novo membro.
+      allowedMentions: { parse: [], users: [member.id], repliedUser: false },
     });
   },
 };

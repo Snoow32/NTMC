@@ -16,7 +16,8 @@ const {
 
 const {
   buscarUltimaNoticiaPubg,
-  criarPacoteNoticia,
+  enviarNoticiaPubg,
+  comTravaPubgNews,
 } = require("../services/pubgNews");
 
 const {
@@ -876,186 +877,37 @@ module.exports = {
         status ===
         "enable";
 
-      // ==========================================
-      // DESATIVAR
-      // ==========================================
-
-      if (
-        !ativo
-      ) {
-        await updateGuildConfig(
-          guildId,
-
-          {
-            pubgNews: {
-              active:
-                false,
-
-              channelId:
-                canal.id,
-
-              lastNewsId:
-                null,
-            },
-          },
-        );
-
-        return interaction.reply({
-          content:
-            `❌ Notícias automáticas do PUBG desativadas.\n\n` +
-            `**Canal:** ${canal}`,
-
-          flags:
-            MessageFlags.Ephemeral,
-        });
-      }
-
-      // ==========================================
-      // VERIFICA PERMISSÕES DO BOT
-      // ==========================================
-
-      const permissoes =
-        canal.permissionsFor(
-          interaction.guild
-            .members.me,
-        );
-
-      const podeVerCanal =
-        permissoes?.has(
-          PermissionFlagsBits.ViewChannel,
-        );
-
-      const podeEnviar =
-        permissoes?.has(
-          PermissionFlagsBits.SendMessages,
-        );
-
-      const podeEnviarEmbed =
-        permissoes?.has(
-          PermissionFlagsBits.EmbedLinks,
-        );
-
-      if (
-        !podeVerCanal ||
-        !podeEnviar ||
-        !podeEnviarEmbed
-      ) {
-        return interaction.reply({
-          content:
-            "❌ Eu preciso das permissões **Ver canal**, **Enviar mensagens** e **Inserir links** nesse canal.",
-
-          flags:
-            MessageFlags.Ephemeral,
-        });
-      }
-
-      // ==========================================
-      // RESPONDE AO DISCORD ENQUANTO
-      // CONSULTAMOS A STEAM
-      // ==========================================
-
-      await interaction.deferReply({
-        flags:
-          MessageFlags.Ephemeral,
-      });
-
+      // Mantem o fluxo original de ativacao; a trava impede que o monitor
+      // publique ou sobrescreva o cursor durante a configuracao manual.
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       try {
-        // ========================================
-        // BUSCA A NOTÍCIA MAIS RECENTE
-        // ========================================
-
-        const ultimaNoticia =
-          await buscarUltimaNoticiaPubg();
-
-        if (
-          !ultimaNoticia
-        ) {
-          return interaction.editReply(
-            "❌ Não encontrei nenhuma notícia recente do PUBG na Steam.",
-          );
-        }
-
-        // ========================================
-        // CRIA O EMBED
-        // ========================================
-
-        const {
-          embed,
-          files,
-        } =
-          await criarPacoteNoticia(
-            ultimaNoticia,
-          );
-
-        // ========================================
-        // ENVIA A PUBLICAÇÃO MAIS RECENTE
-        // IMEDIATAMENTE NO CANAL
-        // ========================================
-
-        await canal.send({
-          content:
-            "📰 **Notícias do PUBG ativadas! Esta é a publicação mais recente:**",
-
-          embeds: [
-            embed,
-          ],
-
-          files,
-
-          allowedMentions: {
-            parse:
-              [],
-          },
+        const resposta = await comTravaPubgNews(guildId, async () => {
+          if (!ativo) {
+            await updateGuildConfig(guildId, {
+              pubgNews: { active: false, channelId: canal.id, lastNewsId: null },
+            });
+            return `❌ Notícias automáticas do PUBG desativadas.\n\n**Canal:** ${canal}`;
+          }
+          const permissoes = canal.permissionsFor(interaction.guild.members.me);
+          if (!permissoes?.has(PermissionFlagsBits.ViewChannel) ||
+              !permissoes.has(PermissionFlagsBits.SendMessages) ||
+              !permissoes.has(PermissionFlagsBits.EmbedLinks)) {
+            return "❌ Eu preciso das permissões **Ver canal**, **Enviar mensagens** e **Inserir links** nesse canal.";
+          }
+          const ultimaNoticia = await buscarUltimaNoticiaPubg();
+          if (!ultimaNoticia) return "❌ Não encontrei nenhuma notícia recente do PUBG na Steam.";
+          await enviarNoticiaPubg(canal, ultimaNoticia,
+            "📰 **Notícias do PUBG ativadas! Esta é a publicação mais recente:**");
+          await updateGuildConfig(guildId, {
+            pubgNews: { active: true, channelId: canal.id, lastNewsId: String(ultimaNoticia.gid) },
+          });
+          return `✅ Notícias automáticas do PUBG ativadas.\n\n**Canal:** ${canal}\n` +
+            "**Verificação:** a cada **30 minutos**\n\n📰 A publicação mais recente já foi enviada no canal.";
         });
-
-        // ========================================
-        // SALVA A CONFIGURAÇÃO
-        //
-        // O ID dessa notícia passa a ser
-        // considerado como já publicado.
-        // ========================================
-
-        await updateGuildConfig(
-          guildId,
-
-          {
-            pubgNews: {
-              active:
-                true,
-
-              channelId:
-                canal.id,
-
-              lastNewsId:
-                String(
-                  ultimaNoticia.gid,
-                ),
-            },
-          },
-        );
-
-        // ========================================
-        // CONFIRMAÇÃO
-        // ========================================
-
-        return interaction.editReply(
-          `✅ Notícias automáticas do PUBG ativadas.\n\n` +
-          `**Canal:** ${canal}\n` +
-          `**Verificação:** a cada **30 minutos**\n\n` +
-          `📰 A publicação mais recente já foi enviada no canal.`,
-        );
-      } catch (
-        error
-      ) {
-        console.error(
-          "Erro ao ativar PUBG News:",
-
-          error,
-        );
-
-        return interaction.editReply(
-          "❌ Não consegui buscar ou enviar a notícia mais recente do PUBG.",
-        );
+        return interaction.editReply(resposta);
+      } catch (error) {
+        console.error("Erro ao configurar PUBG News:", error.message);
+        return interaction.editReply("❌ Não consegui atualizar a configuração das notícias do PUBG.");
       }
     }
   },

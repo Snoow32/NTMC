@@ -140,3 +140,6 @@ dist
 database/bot.db
 database/bot.db-wal
 database/bot.db-shm
+
+# Outros
+.vscode

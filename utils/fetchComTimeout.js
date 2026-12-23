@@ -5,32 +5,19 @@ async function fetchComTimeout(
   options = {},
   timeoutMs = TIMEOUT_PADRAO,
 ) {
-  const controller =
-    new AbortController();
+  // O sinal continua ativo durante a leitura do corpo da resposta,
+  // inclusive depois que o fetch resolve com os cabeçalhos.
+  const timeout = AbortSignal.timeout(timeoutMs);
 
-  const timeout =
-    setTimeout(
-      () => {
-        controller.abort();
-      },
-      timeoutMs,
-    );
+  // Preserva o cancelamento informado pelo chamador.
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, timeout])
+    : timeout;
 
-  try {
-    return await fetch(
-      url,
-      {
-        ...options,
-
-        signal:
-          controller.signal,
-      },
-    );
-  } finally {
-    clearTimeout(
-      timeout,
-    );
-  }
+  return fetch(url, {
+    ...options,
+    signal,
+  });
 }
 
 module.exports = {

@@ -1,848 +1,361 @@
-
 require("dotenv").config();
 
-const path = require("path");
+const path = require("node:path");
+const fs = require("node:fs/promises");
+const os = require("node:os");
+const { execFile } = require("node:child_process");
 
-// ==================================================
-// CAMINHO DO FFMPEG
-// ==================================================
-
-const FFMPEG_PATH = path.resolve(
-  __dirname,
-  "bin",
-  "ffmpeg"
-);
-
-// Adiciona o FFmpeg ao PATH antes de carregar
-// o Discord e o prism-media.
+const FFMPEG_PATH = path.resolve(__dirname, "bin", "ffmpeg");
 process.env.PATH = `${FFMPEG_PATH}${path.delimiter}${process.env.PATH || ""}`;
+const YT_DLP_PATH = path.resolve(process.env.YT_DLP_PATH ||
+  (process.platform === "win32" ? "./bin/yt-dlp.exe" : "./bin/yt-dlp"));
 
 const {
-  createAudioPlayer,
-  createAudioResource,
-  AudioPlayerStatus,
-  NoSubscriberBehavior,
-  getVoiceConnection,
+  createAudioPlayer, createAudioResource, AudioPlayerStatus,
+  NoSubscriberBehavior, getVoiceConnection, VoiceConnectionStatus,
 } = require("@discordjs/voice");
 
-const {
-  execFile,
-} = require("child_process");
+const LIMITE_DOWNLOADS = 2;
+const LIMITE_ESPERA = 32;
+const INATIVIDADE_MS = 5 * 60_000;
+const RECONECTAR_MS = 15_000;
+const TIMEOUT_DOWNLOAD_MS = 300_000;
+const LIMITE_DURACAO_SEG = 30 * 60;
+const LIMITE_ARQUIVO = 100 * 1024 * 1024;
+const musicas = new Map();
+let downloadsAtivos = 0;
+const espera = [];
 
-const {
-  promisify,
-} = require("util");
+function erroCancelamento() {
+  return Object.assign(new Error("Operação cancelada"), { name: "AbortError" });
+}
 
-const fs =
-  require("fs/promises");
-
-const os =
-  require("os");
-
-const execFileAsync =
-  promisify(
-    execFile,
-  );
-
-const YT_DLP_PATH = path.resolve(
-  process.env.YT_DLP_PATH || "./bin/yt-dlp.exe"
-);
-
-const musicas =
-  new Map();
-
-
-// ==================================================
-// LIMPA UMA PASTA TEMPORÁRIA ESPECÍFICA
-// ==================================================
-
-async function limparPastaCaminho(
-  pasta,
-) {
-  if (!pasta) {
-    return;
-  }
-
-  await fs
-    .rm(
-      pasta,
-      {
-        recursive:
-          true,
-
-        force:
-          true,
+// FIFO global. O slot só é liberado quando o processo fecha, inclusive no STOP.
+function reservarDownload(signal) {
+  if (signal.aborted) return Promise.reject(erroCancelamento());
+  return new Promise((resolve, reject) => {
+    const pedido = {
+      liberarListener() { signal.removeEventListener("abort", cancelar); },
+      iniciar() {
+        pedido.liberarListener();
+        downloadsAtivos++;
+        let liberado = false;
+        resolve(() => {
+          if (liberado) return;
+          liberado = true;
+          downloadsAtivos--;
+          while (downloadsAtivos < LIMITE_DOWNLOADS && espera.length) {
+            espera.shift().iniciar();
+          }
+        });
       },
-    )
-    .catch(
-      () => {},
-    );
+    };
+    function cancelar() {
+      const i = espera.indexOf(pedido);
+      if (i >= 0) espera.splice(i, 1);
+      pedido.liberarListener();
+      reject(erroCancelamento());
+    }
+    if (downloadsAtivos < LIMITE_DOWNLOADS) return pedido.iniciar();
+    if (espera.length >= LIMITE_ESPERA) return reject(new Error("Fila global de downloads cheia"));
+    espera.push(pedido);
+    signal.addEventListener("abort", cancelar, { once: true });
+  });
 }
 
+// Não usamos a rejeição imediata de execFile com AbortSignal para liberar
+// a vaga: aguardamos 'close', para não contar um processo ainda vivo como livre.
+function executarDownload(args, signal) {
+  if (signal.aborted) return Promise.reject(erroCancelamento());
+  return new Promise((resolve, reject) => {
+    let erro = null;
+    let fechado = false;
+    let forcado;
+    let watchdog;
+    const filho = execFile(YT_DLP_PATH, args, {
+      timeout: TIMEOUT_DOWNLOAD_MS, windowsHide: true, maxBuffer: 10 * 1024 * 1024,
+    }, error => { if (error) erro = error; });
+    function cancelar() {
+      if (fechado) return;
+      try { filho.kill(); } catch (error) { erro = error; }
+      if (!fechado && !forcado) {
+        forcado = setTimeout(() => {
+          try { if (!fechado) filho.kill("SIGKILL"); } catch {}
+        }, 3000);
+        forcado.unref?.();
+      }
+    }
+    filho.once("error", error => { erro = error; });
+    filho.once("close", (code, sinal) => {
+      fechado = true;
+      clearTimeout(forcado);
+      clearTimeout(watchdog);
+      signal.removeEventListener("abort", cancelar);
+      if (signal.aborted) reject(erroCancelamento());
+      else if (erro || code !== 0) reject(erro || new Error(`yt-dlp terminou: ${code ?? sinal}`));
+      else resolve();
+    });
+    watchdog = setTimeout(() => {
+      erro = new Error("Tempo limite de download excedido");
+      cancelar();
+    }, TIMEOUT_DOWNLOAD_MS);
+    watchdog.unref?.();
+    signal.addEventListener("abort", cancelar, { once: true });
+    if (signal.aborted) cancelar();
+  });
+}
 
-// ==================================================
-// LIMPA A PASTA DA MÚSICA ATUAL
-// ==================================================
+async function limparPasta(pasta) {
+  if (!pasta) return;
+  try {
+    await fs.rm(pasta, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch (error) {
+    console.warn("Não foi possível limpar a pasta de música:", error.code ?? error.name);
+  }
+}
 
-async function limparPastaAtual(
-  dados,
-) {
-  if (!dados.pasta) {
+function sessaoAtiva(dados) {
+  return Boolean(dados && !dados.encerrado && musicas.get(dados.guildId) === dados);
+}
+
+async function atualizarPainelSeguro(dados) {
+  if (!sessaoAtiva(dados)) return;
+  try { await dados.atualizarPainel?.(); }
+  catch (error) { console.warn("Erro ao atualizar painel de música:", error.code ?? error.name); }
+}
+
+function limparTimer(dados, chave) {
+  clearTimeout(dados[chave]);
+  dados[chave] = null;
+}
+
+// Uma sessão vazia fica disponível por cinco minutos; não encerra músicas pausadas.
+function atualizarInatividade(dados) {
+  if (!sessaoAtiva(dados)) return;
+  if (dados.faixa || dados.fila.length || dados.pedidos || dados.conectando || dados.limpando) {
+    limparTimer(dados, "timerInatividade");
     return;
   }
-
-  const pasta =
-    dados.pasta;
-
-  dados.pasta =
-    null;
-
-  await limparPastaCaminho(
-    pasta,
-  );
+  if (dados.timerInatividade) return;
+  dados.timerInatividade = setTimeout(() => {
+    dados.timerInatividade = null;
+    if (sessaoAtiva(dados) && !dados.faixa && !dados.fila.length && !dados.pedidos && !dados.conectando && !dados.limpando) {
+      void encerrarSessao(dados, "inatividade");
+    }
+  }, INATIVIDADE_MS);
+  dados.timerInatividade.unref?.();
 }
 
-
-// ==================================================
-// CANCELA DOWNLOAD ATUAL
-// ==================================================
-
-function cancelarDownloadAtual(
-  dados,
-) {
-  const download =
-    dados.downloadAtual;
-
-  if (!download) {
-    return false;
-  }
-
-  // Remove a referência antes de abortar.
-  // Assim uma nova sessão já pode começar.
-  dados.downloadAtual =
-    null;
-
-  try {
-    if (
-      !download
-        .controller
-        .signal
-        .aborted
-    ) {
-      download
-        .controller
-        .abort();
-    }
-  } catch (
-    error
-  ) {
-    console.error(
-      "Erro ao cancelar download de música:",
-      error,
-    );
-  }
-
+function cancelarDownloadAtual(dados) {
+  const faixa = dados.downloadAtual;
+  if (!faixa) return false;
+  faixa.controller.abort();
   return true;
 }
 
-
-// ==================================================
-// ATUALIZA O PAINEL SEM DERRUBAR O PLAYER
-// ==================================================
-
-async function atualizarPainelSeguro(
-  dados,
-) {
-  if (
-    typeof dados.atualizarPainel !==
-    "function"
-  ) {
-    return;
-  }
-
-  try {
-    await dados
-      .atualizarPainel();
-  } catch (
-    error
-  ) {
-    console.error(
-      "Erro ao atualizar painel de música:",
-      error,
-    );
-  }
+function destruirRecurso(resource) {
+  try { resource?.playStream?.destroy(); } catch {}
 }
 
-
-// ==================================================
-// PEGA OU CRIA O PLAYER DO SERVIDOR
-// ==================================================
-
-function obterPlayer(
-  guildId,
-) {
-  if (
-    !musicas.has(
-      guildId,
-    )
-  ) {
-    const player =
-      createAudioPlayer({
-        behaviors: {
-          noSubscriber:
-            NoSubscriberBehavior
-              .Pause,
-        },
-      });
-
-    const dados = {
-      player,
-
-      fila:
-        [],
-
-      tocando:
-        false,
-
-      baixando:
-        false,
-
-      iniciando:
-        false,
-
-      atual:
-        null,
-
-      // Pasta da música que está
-      // sendo usada pelo player.
-      pasta:
-        null,
-
-      // Informações sobre o download
-      // que está ocorrendo agora.
-      downloadAtual:
-        null,
-
-      // ========================================
-      // PAINEL
-      // ========================================
-
-      painel:
-        null,
-
-      collector:
-        null,
-
-      atualizarPainel:
-        null,
-
-      // Impede duas chamadas de /music
-      // de criarem dois painéis ao mesmo tempo.
-      criandoPainel:
-        null,
-
-      // ========================================
-      // CONTROLE DE SESSÃO
-      //
-      // STOP incrementa esta versão.
-      //
-      // Operações antigas ficam proibidas
-      // de alterar o novo estado.
-      // ========================================
-
-      versao:
-        0,
-    };
-
-
-    // ==========================================
-    // MÚSICA TERMINOU
-    // ==========================================
-
-    player.on(
-      AudioPlayerStatus
-        .Idle,
-
-      async () => {
-        await limparPastaAtual(
-          dados,
-        );
-
-        dados.tocando =
-          false;
-
-        dados.atual =
-          null;
-
-        try {
-          await tocarProxima(
-            guildId,
-          );
-        } catch (
-          error
-        ) {
-          console.error(
-            "Erro ao iniciar próxima música:",
-            error,
-          );
-        }
-
-        await atualizarPainelSeguro(
-          dados,
-        );
-      },
-    );
-
-
-    // ==========================================
-    // ERRO NO PLAYER
-    // ==========================================
-
-    player.on(
-      "error",
-
-      async (
-        error,
-      ) => {
-        console.error(
-          "Erro no player:",
-          error,
-        );
-
-        await limparPastaAtual(
-          dados,
-        );
-
-        dados.tocando =
-          false;
-
-        dados.atual =
-          null;
-
-        try {
-          await tocarProxima(
-            guildId,
-          );
-        } catch (
-          erroProxima
-        ) {
-          console.error(
-            "Erro ao tentar próxima música:",
-            erroProxima,
-          );
-        }
-
-        await atualizarPainelSeguro(
-          dados,
-        );
-      },
-    );
-
-
-    musicas.set(
-      guildId,
-      dados,
-    );
-  }
-
-  return musicas.get(
-    guildId,
-  );
+// Captura a pasta e o recurso da faixa exata; nenhum await pode limpar outra faixa.
+function finalizarFaixa(dados, faixa) {
+  if (!sessaoAtiva(dados) || dados.faixa !== faixa || !faixa.resource) return;
+  dados.faixa = null;
+  dados.atual = null;
+  dados.pasta = null;
+  dados.tocando = false;
+  dados.baixando = false;
+  dados.iniciando = false;
+  dados.limpando = true;
+  destruirRecurso(faixa.resource);
+  void limparPasta(faixa.pasta).then(() => {
+    if (!sessaoAtiva(dados)) return;
+    dados.limpando = false;
+    void tocarProxima(dados.guildId, dados);
+  });
 }
 
+function obterPlayer(guildId) {
+  if (musicas.has(guildId)) return musicas.get(guildId);
+  const player = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Pause } });
+  const dados = {
+    guildId, player, fila: [], atual: null, pasta: null, faixa: null,
+    tocando: false, baixando: false, iniciando: false, aguardandoDownload: false,
+    limpando: false, downloadAtual: null, versao: 0, encerrado: false,
+    controller: new AbortController(), pedidos: 0, conectando: null,
+    conexao: null, removerListeners: null, timerInatividade: null, timerReconexao: null,
+    painel: null, collector: null, atualizarPainel: null, criandoPainel: null,
+    fecharPainel: null, operacaoPainel: Promise.resolve(),
+  };
+  player.on(AudioPlayerStatus.Idle, oldState => {
+    const faixa = dados.faixa;
+    if (faixa?.resource && oldState?.resource === faixa.resource) finalizarFaixa(dados, faixa);
+  });
+  player.on("error", error => {
+    const faixa = dados.faixa;
+    if (!sessaoAtiva(dados) || !faixa?.resource || error.resource !== faixa.resource) return;
+    console.error("Erro no player:", error.message);
+    finalizarFaixa(dados, faixa);
+  });
+  musicas.set(guildId, dados);
+  atualizarInatividade(dados);
+  return dados;
+}
 
-// ==================================================
-// TOCA A PRÓXIMA MÚSICA
-// ==================================================
-
-async function tocarProxima(
-  guildId,
-) {
-  const dados =
-    obterPlayer(
-      guildId,
-    );
-
-
-  // ==========================================
-  // JÁ EXISTE OPERAÇÃO EM ANDAMENTO
-  // ==========================================
-
-  if (
-    dados.iniciando ||
-    dados.tocando ||
-    dados.baixando
-  ) {
-    return;
+function vincularConexao(dados, conexao) {
+  if (!sessaoAtiva(dados)) return false;
+  if (dados.conexao === conexao) return true;
+  dados.removerListeners?.();
+  limparTimer(dados, "timerReconexao");
+  dados.conexao = conexao;
+  let jaPronta = conexao.state.status === VoiceConnectionStatus.Ready;
+  function mudou(_, estado) {
+    if (!sessaoAtiva(dados) || dados.conexao !== conexao) return;
+    if (estado.status === VoiceConnectionStatus.Destroyed) {
+      void encerrarSessao(dados, "conexao encerrada");
+    } else if (estado.status === VoiceConnectionStatus.Ready) {
+      jaPronta = true;
+      limparTimer(dados, "timerReconexao");
+      if (dados.fila.length) void tocarProxima(dados.guildId, dados);
+    } else if (jaPronta && !dados.timerReconexao) {
+      dados.timerReconexao = setTimeout(() => {
+        dados.timerReconexao = null;
+        if (sessaoAtiva(dados) && dados.conexao === conexao && conexao.state.status !== VoiceConnectionStatus.Ready) {
+          void encerrarSessao(dados, "conexao perdida");
+        }
+      }, RECONECTAR_MS);
+      dados.timerReconexao.unref?.();
+    }
   }
+  function erro(error) { console.warn("Erro na conexão de voz:", error.message); }
+  conexao.on("stateChange", mudou);
+  conexao.on("error", erro);
+  dados.removerListeners = () => {
+    conexao.off("stateChange", mudou);
+    // Mantém o listener de erro até o objeto da conexão ser descartado.
+    // Um erro tardio de um transporte encerrado não deve derrubar o Node.
+  };
+  return true;
+}
 
-
-  // ==========================================
-  // FILA VAZIA
-  // ==========================================
-
-  if (
-    dados.fila.length ===
-    0
-  ) {
-    await atualizarPainelSeguro(
-      dados,
-    );
-
-    return;
-  }
-
-
-  // ==========================================
-  // CONEXÃO DE VOZ
-  // ==========================================
-
-  const conexao =
-    getVoiceConnection(
-      guildId,
-    );
-
-  if (!conexao) {
-    dados.fila =
-      [];
-
-    dados.atual =
-      null;
-
-    await atualizarPainelSeguro(
-      dados,
-    );
-
-    return;
-  }
-
-
-  // ==========================================
-  // INICIA PREPARAÇÃO
-  // ==========================================
-
-  dados.iniciando =
-    true;
-
-  dados.baixando =
-    true;
-
-  const musica =
-    dados.fila.shift();
-
-  const versaoInicio =
-    dados.versao;
-
-  dados.atual =
-    musica;
-
-
-  await atualizarPainelSeguro(
-    dados,
-  );
-
-
-  // ==========================================
-  // PASTA LOCAL
-  //
-  // Não usamos dados.pasta durante o download.
-  // Isso evita uma sessão antiga apagar os
-  // arquivos de uma sessão nova.
-  // ==========================================
-
-  let pastaDownload =
-    null;
-
-
-  // ==========================================
-  // CONTROLE DE CANCELAMENTO
-  // ==========================================
-
-  const controller =
-    new AbortController();
-
-
+// Invalida e retira a sessão do Map antes de qualquer operação assíncrona.
+// Uma nova sessão possui outro player, outro painel e outros arquivos.
+async function encerrarSessao(dados, motivo = "stop") {
+  if (!sessaoAtiva(dados)) return;
+  dados.encerrado = true;
+  dados.versao++;
+  musicas.delete(dados.guildId);
+  limparTimer(dados, "timerInatividade");
+  limparTimer(dados, "timerReconexao");
+  dados.controller.abort();
+  cancelarDownloadAtual(dados);
+  const faixa = dados.faixa;
+  dados.faixa = null;
+  dados.downloadAtual = null;
+  dados.fila = [];
+  dados.atual = null;
+  dados.pasta = null;
+  dados.tocando = dados.baixando = dados.iniciando = dados.aguardandoDownload = false;
+  dados.removerListeners?.();
+  dados.removerListeners = null;
+  const conexao = dados.conexao;
+  dados.conexao = null;
+  try { dados.player.stop(true); } catch (error) { console.warn("Erro ao parar player:", error.message); }
+  destruirRecurso(faixa?.resource);
   try {
-    // ========================================
-    // CRIA PASTA TEMPORÁRIA
-    // ========================================
+    if (conexao && getVoiceConnection(dados.guildId) === conexao && conexao.state.status !== VoiceConnectionStatus.Destroyed) conexao.destroy();
+  } catch (error) { console.warn("Erro ao encerrar conexão:", error.message); }
+  const painel = Promise.resolve().then(() => dados.fecharPainel?.(motivo)).catch(error => {
+    console.warn("Erro ao desativar painel:", error.code ?? error.name);
+  });
+  // O download ainda em execução é responsável pela própria pasta e pelo slot.
+  if (faixa?.resource) await limparPasta(faixa.pasta);
+  await painel;
+}
 
-    pastaDownload =
-      await fs.mkdtemp(
-        path.join(
-          os.tmpdir(),
-
-          "discord-music-",
-        ),
-      );
-
-
-    // ========================================
-    // STOP PODE TER SIDO USADO ENQUANTO
-    // A PASTA ERA CRIADA
-    // ========================================
-
-    if (
-      versaoInicio !==
-      dados.versao
-    ) {
+async function tocarProxima(guildId, dados = musicas.get(guildId)) {
+  if (!sessaoAtiva(dados) || dados.faixa || dados.limpando) return;
+  if (!dados.fila.length) {
+    atualizarInatividade(dados);
+    void atualizarPainelSeguro(dados);
+    return;
+  }
+  const conexao = dados.conexao;
+  if (!conexao || getVoiceConnection(guildId) !== conexao || conexao.state.status === VoiceConnectionStatus.Destroyed) {
+    await encerrarSessao(dados, "conexao perdida");
+    return;
+  }
+  if (conexao.state.status !== VoiceConnectionStatus.Ready) return;
+  const musica = dados.fila.shift();
+  const faixa = { controller: new AbortController(), pasta: null, resource: null };
+  dados.faixa = dados.downloadAtual = faixa;
+  dados.atual = musica;
+  dados.iniciando = dados.baixando = dados.aguardandoDownload = true;
+  atualizarInatividade(dados);
+  void atualizarPainelSeguro(dados);
+  const ativa = () => sessaoAtiva(dados) && dados.faixa === faixa && !faixa.controller.signal.aborted;
+  let liberar, pasta, transferida = false;
+  try {
+    liberar = await reservarDownload(faixa.controller.signal);
+    if (!ativa()) return;
+    dados.aguardandoDownload = false;
+    void atualizarPainelSeguro(dados);
+    pasta = await fs.mkdtemp(path.join(os.tmpdir(), "discord-music-"));
+    if (!ativa()) return;
+    await executarDownload([
+      "--ffmpeg-location", FFMPEG_PATH, "--no-warnings", "--no-playlist",
+      "--match-filter", `duration <= ${LIMITE_DURACAO_SEG} & !is_live`,
+      "--max-filesize", "100M", "-f", "bestaudio/best", "-x",
+      "--audio-format", "mp3", "--audio-quality", "5", "-o",
+      path.join(pasta, "musica.%(ext)s"), "--", musica.url,
+    ], faixa.controller.signal);
+    liberar(); liberar = null;
+    if (!ativa()) return;
+    const arquivos = await fs.readdir(pasta);
+    const nome = arquivos.find(n => n.toLowerCase().endsWith(".mp3"));
+    if (!nome) throw new Error("Arquivo MP3 não encontrado");
+    const arquivo = path.join(pasta, nome);
+    const stat = await fs.stat(arquivo);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > LIMITE_ARQUIVO) throw new Error("Arquivo de áudio inválido ou acima do limite");
+    if (!ativa()) return;
+    if (getVoiceConnection(guildId) !== conexao || dados.conexao !== conexao || conexao.state.status === VoiceConnectionStatus.Destroyed) {
+      void encerrarSessao(dados, "conexao perdida");
       return;
     }
-
-
-    // ========================================
-    // REGISTRA DOWNLOAD ATUAL
-    // ========================================
-
-    dados.downloadAtual = {
-      versao:
-        versaoInicio,
-
-      controller,
-
-      pasta:
-        pastaDownload,
-    };
-
-
-    const arquivo =
-      path.join(
-        pastaDownload,
-
-        "musica.%(ext)s",
-      );
-
-
-    // ========================================
-    // DOWNLOAD
-    //
-    // Agora usamos "signal".
-    //
-    // Quando STOP chama controller.abort(),
-    // o execFile é cancelado.
-    // ========================================
-
-    await execFileAsync(
-      YT_DLP_PATH,
-
-      [
-
-        "--ffmpeg-location",
-        FFMPEG_PATH,
-        
-        "--no-warnings",
-
-        "--no-playlist",
-
-        "-f",
-
-        "bestaudio/best",
-
-        "-x",
-
-        "--audio-format",
-
-        "mp3",
-
-        "--audio-quality",
-
-        "5",
-
-        "-o",
-
-        arquivo,
-
-        musica.url,
-      ],
-
-      {
-        timeout:
-          300000,
-
-        windowsHide:
-          true,
-
-        maxBuffer:
-          10 *
-          1024 *
-          1024,
-
-        signal:
-          controller.signal,
-      },
-    );
-
-
-    // ========================================
-    // SESSÃO ANTIGA NÃO PODE CONTINUAR
-    // ========================================
-
-    if (
-      versaoInicio !==
-      dados.versao
-    ) {
-      return;
+    const resource = createAudioResource(arquivo);
+    faixa.resource = resource;
+    faixa.pasta = pasta;
+    dados.pasta = pasta;
+    dados.downloadAtual = null;
+    dados.iniciando = dados.baixando = dados.aguardandoDownload = false;
+    dados.tocando = true;
+    conexao.subscribe(dados.player);
+    dados.player.play(resource);
+    transferida = true;
+    dados.ultimoErro = null;
+    console.log(`Tocando agora: ${musica.title}`);
+    void atualizarPainelSeguro(dados);
+  } catch (error) {
+    if (ativa()) {
+      console.warn("Erro ao preparar música:", error.message);
+      dados.ultimoErro = "Não consegui preparar a última música.";
     }
-
-
-    // ========================================
-    // PROCURA MP3
-    // ========================================
-
-    const arquivos =
-      await fs.readdir(
-        pastaDownload,
-      );
-
-    const nomeArquivo =
-      arquivos.find(
-        (
-          nome,
-        ) =>
-          nome
-            .toLowerCase()
-            .endsWith(
-              ".mp3",
-            ),
-      );
-
-
-    if (!nomeArquivo) {
-      throw new Error(
-        "Arquivo MP3 não encontrado",
-      );
-    }
-
-
-    // ========================================
-    // CONFERE NOVAMENTE A SESSÃO
-    // ========================================
-
-    if (
-      versaoInicio !==
-      dados.versao
-    ) {
-      return;
-    }
-
-
-    const caminho =
-      path.join(
-        pastaDownload,
-
-        nomeArquivo,
-      );
-
-
-    // ========================================
-    // CRIA RECURSO DE ÁUDIO
-    // ========================================
-
-    const resource =
-      createAudioResource(
-        caminho,
-      );
-
-
-    // ========================================
-    // DOWNLOAD TERMINOU
-    // ========================================
-
-    if (
-      dados.downloadAtual
-        ?.versao ===
-      versaoInicio
-    ) {
-      dados.downloadAtual =
-        null;
-    }
-
-
-    // ========================================
-    // A PASTA AGORA PERTENCE À MÚSICA
-    // QUE SERÁ TOCADA.
-    //
-    // O evento Idle apagará depois.
-    // ========================================
-
-    dados.pasta =
-      pastaDownload;
-
-
-    // Impede o finally de apagar
-    // a pasta que ainda será utilizada.
-    pastaDownload =
-      null;
-
-
-    dados.baixando =
-      false;
-
-    dados.tocando =
-      true;
-
-
-    // ========================================
-    // CONECTA PLAYER
-    // ========================================
-
-    conexao.subscribe(
-      dados.player,
-    );
-
-
-    // ========================================
-    // TOCA
-    // ========================================
-
-    dados.player.play(
-      resource,
-    );
-
-
-    console.log(
-      `Tocando agora: ${musica.title}`,
-    );
-
-
-    await atualizarPainelSeguro(
-      dados,
-    );
-  } catch (
-    error
-  ) {
-    // ========================================
-    // CANCELAMENTO PELO STOP
-    // NÃO É UM ERRO REAL
-    // ========================================
-
-    const cancelado =
-      versaoInicio !==
-        dados.versao ||
-
-      error?.name ===
-        "AbortError" ||
-
-      error?.code ===
-        "ABORT_ERR";
-
-
-    if (!cancelado) {
-      console.error(
-        "Erro ao baixar música:",
-        error,
-      );
-    }
-
-
-    // ========================================
-    // UMA SESSÃO VELHA NUNCA ALTERA
-    // UMA SESSÃO NOVA
-    // ========================================
-
-    if (
-      versaoInicio ===
-      dados.versao
-    ) {
-      dados.baixando =
-        false;
-
-      dados.tocando =
-        false;
-
-      dados.atual =
-        null;
-    }
+    if (!transferida) destruirRecurso(faixa.resource);
   } finally {
-    // ========================================
-    // REMOVE REFERÊNCIA DO DOWNLOAD
-    // SOMENTE SE AINDA FOR O MESMO
-    // ========================================
-
-    if (
-      dados.downloadAtual
-        ?.versao ===
-      versaoInicio
-    ) {
-      dados.downloadAtual =
-        null;
-    }
-
-
-    // ========================================
-    // LIMPA DOWNLOAD ABORTADO OU COM ERRO
-    // ========================================
-
-    if (
-      pastaDownload
-    ) {
-      await limparPastaCaminho(
-        pastaDownload,
-      );
-    }
-
-
-    // ========================================
-    // UMA SESSÃO ANTIGA NÃO PODE ALTERAR
-    // O "iniciando" DE UMA SESSÃO NOVA
-    // ========================================
-
-    if (
-      versaoInicio ===
-      dados.versao
-    ) {
-      dados.iniciando =
-        false;
+    liberar?.();
+    if (!transferida) {
+      // Mantém a faixa ocupada até concluir a limpeza. O STOP pode criar uma sessão nova.
+      await limparPasta(pasta);
+      if (sessaoAtiva(dados) && dados.faixa === faixa) {
+        dados.faixa = dados.downloadAtual = dados.atual = dados.pasta = null;
+        dados.tocando = dados.baixando = dados.iniciando = dados.aguardandoDownload = false;
+        void tocarProxima(guildId, dados);
+      }
     }
   }
-
-
-  // ==========================================
-  // SESSÃO CANCELADA
-  // ==========================================
-
-  if (
-    versaoInicio !==
-    dados.versao
-  ) {
-    return;
-  }
-
-
-  // ==========================================
-  // MÚSICA FALHOU
-  //
-  // TENTA A PRÓXIMA DA FILA.
-  // ==========================================
-
-  if (
-    !dados.tocando &&
-    !dados.baixando &&
-    dados.fila.length >
-      0
-  ) {
-    return tocarProxima(
-      guildId,
-    );
-  }
-
-
-  await atualizarPainelSeguro(
-    dados,
-  );
 }
-
-
-// ==================================================
-// EXPORTAÇÕES
-// ==================================================
 
 module.exports = {
-  obterPlayer,
-
-  tocarProxima,
-
-  cancelarDownloadAtual,
-
-  musicas,
+  obterPlayer, tocarProxima, cancelarDownloadAtual, musicas, sessaoAtiva,
+  encerrarSessao, vincularConexao, atualizarInatividade, LIMITE_DURACAO_SEG,
 };

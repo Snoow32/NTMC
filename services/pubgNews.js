@@ -1,11 +1,10 @@
 const {
   EmbedBuilder,
   AttachmentBuilder,
+  PermissionFlagsBits,
 } = require("discord.js");
 
-const {
-  fetchComTimeout,
-} = require("../utils/fetchComTimeout");
+const { baixarSteam, validarUrlSteam } = require("../utils/steamNewsHttp");
 
 const {
   getGuildConfig,
@@ -25,11 +24,11 @@ const INTERVALO_VERIFICACAO =
 // Quantidade máxima de notícias consultadas.
 const LIMITE_NOTICIAS = 50;
 
-// Máximo permitido para a imagem.
-const MAX_IMAGEM_BYTES =
-  20 * 1024 * 1024;
-
+// Limita a memoria retida em cada verificacao, sem cache permanente.
+const MAX_CACHE_IMAGENS = 32 * 1024 * 1024;
 let monitorIniciado = false;
+let verificacaoEmAndamento = null;
+const travasGuild = new Map();
 
 // ==================================================
 // VALIDA URL HTTP / HTTPS
@@ -56,6 +55,7 @@ function validarUrlHttp(
       return null;
     }
 
+    if (url.username || url.password) return null;
     return url.href;
   } catch {
     return null;
@@ -142,9 +142,7 @@ function converterImagemSteam(
       `https:${url}`;
   }
 
-  return validarUrlHttp(
-    url,
-  );
+  return validarUrlSteam(url, "imagem")?.href ?? null;
 }
 
 // ==================================================
@@ -362,329 +360,85 @@ function extrairImagemMetaSteam(
 // BUSCA CAPA NA PÁGINA DA NOTÍCIA
 // ==================================================
 
-async function buscarImagemPaginaSteam(
-  noticia,
-) {
-  const urlNoticia =
-    validarUrlHttp(
-      noticia?.url,
-    );
-
-  if (!urlNoticia) {
-    return null;
-  }
-
+async function buscarImagemPaginaSteam(noticia) {
+  const url = validarUrlSteam(noticia?.url, "pagina");
+  if (!url) return null;
   try {
-    const url =
-      new URL(
-        urlNoticia,
-      );
-
-    const host =
-      url.hostname
-        .toLowerCase();
-
-    // A API da Steam pode retornar a notícia
-    // através do domínio akamaihd.net.
-    const dominioSteam =
-      host ===
-        "steamcommunity.com" ||
-
-      host.endsWith(
-        ".steamcommunity.com",
-      ) ||
-
-      host ===
-        "store.steampowered.com" ||
-
-      host.endsWith(
-        ".steampowered.com",
-      ) ||
-
-      host ===
-        "steamstore-a.akamaihd.net";
-
-    if (
-      !dominioSteam
-    ) {
-      return null;
-    }
-
-    const resposta =
-      await fetchComTimeout(
-        urlNoticia,
-        {
-          redirect:
-            "follow",
-
-          headers: {
-            "User-Agent":
-              "Mozilla/5.0 NTMC-Discord-Bot/1.0",
-
-            Accept:
-              "text/html,application/xhtml+xml",
-          },
-        },
-      );
-
-    if (
-      !resposta.ok
-    ) {
-      console.warn(
-        `⚠️ Página da notícia respondeu HTTP ${resposta.status}`,
-      );
-
-      return null;
-    }
-
-    const html =
-      await resposta.text();
-
-    return extrairImagemMetaSteam(
-      html,
-    );
-  } catch (
-    error
-  ) {
-    console.warn(
-      "⚠️ Não consegui buscar a imagem da página da Steam:",
-      error.message,
-    );
-
+    const { buffer } = await baixarSteam(url, "pagina");
+    return extrairImagemMetaSteam(buffer.toString("utf8"));
+  } catch (error) {
+    console.warn("PUBG News: nao foi possivel buscar a capa da pagina:", error.message);
     return null;
   }
 }
 
-// ==================================================
-// EXTENSÃO PELO MIME
-// ==================================================
+// A assinatura do arquivo deve corresponder ao MIME anunciado.
+function extensaoImagem(buffer, mime) {
+  if (buffer.length < 12) return null;
+  if (["image/jpeg", "image/jpg"].includes(mime) &&
+      buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return "jpg";
+  if (mime === "image/png" && buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return "png";
+  if (mime === "image/gif" && ["GIF87a", "GIF89a"].includes(buffer.toString("ascii", 0, 6))) return "gif";
+  if (mime === "image/webp" && buffer.toString("ascii", 0, 4) === "RIFF" && buffer.toString("ascii", 8, 12) === "WEBP") return "webp";
+  if (mime === "image/avif" && buffer.toString("ascii", 4, 8) === "ftyp") {
+    const tamanhoBox = Math.min(buffer.readUInt32BE(0), buffer.length);
+    if (["avif", "avis"].includes(buffer.toString("ascii", 8, 12))) return "avif";
+    for (let i = 16; i + 4 <= tamanhoBox; i += 4) {
+      if (["avif", "avis"].includes(buffer.toString("ascii", i, i + 4))) return "avif";
+    }
+  }
+  return null;
+}
 
-function extensaoPorMime(
-  mime,
-) {
-  const tipos = {
-    "image/jpeg":
-      "jpg",
+async function baixarImagemNoticia(urlImagem, noticiaId) {
+  if (!urlImagem) return null;
+  try {
+    const { buffer, mime } = await baixarSteam(urlImagem, "imagem");
+    const extensao = extensaoImagem(buffer, mime);
+    if (!extensao) throw new Error("Assinatura da imagem invalida");
+    const idSeguro = String(noticiaId || Date.now()).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 80);
+    return { buffer, nome: `pubg-news-${idSeguro}.${extensao}` };
+  } catch (error) {
+    console.warn("PUBG News: imagem ignorada:", error.message);
+    return null;
+  }
+}
 
-    "image/jpg":
-      "jpg",
+async function prepararImagem(noticia) {
+  const primeira = extrairImagemSteam(noticia.contents);
+  let imagem = await baixarImagemNoticia(primeira, noticia.gid);
+  if (!imagem) {
+    const capa = await buscarImagemPaginaSteam(noticia);
+    if (capa && capa !== primeira) imagem = await baixarImagemNoticia(capa, noticia.gid);
+  }
+  return imagem;
+}
 
-    "image/png":
-      "png",
-
-    "image/webp":
-      "webp",
-
-    "image/gif":
-      "gif",
-
-    "image/avif":
-      "avif",
+// Cache LRU por ciclo: guarda bytes (nao objetos Discord) e falhas de imagem.
+// Cada servidor recebe um EmbedBuilder e AttachmentBuilder independentes.
+function criarCacheImagens(limite = MAX_CACHE_IMAGENS) {
+  const itens = new Map();
+  let bytes = 0;
+  return async (noticia) => {
+    const id = String(noticia.gid ?? "");
+    if (itens.has(id)) {
+      const imagem = itens.get(id);
+      itens.delete(id);
+      itens.set(id, imagem);
+      return imagem;
+    }
+    const imagem = await prepararImagem(noticia);
+    const tamanho = imagem?.buffer.length ?? 0;
+    if (!id || tamanho > limite) return imagem;
+    while (itens.size && (bytes + tamanho > limite || itens.size >= LIMITE_NOTICIAS)) {
+      const [chave, anterior] = itens.entries().next().value;
+      bytes -= anterior?.buffer.length ?? 0;
+      itens.delete(chave);
+    }
+    itens.set(id, imagem);
+    bytes += tamanho;
+    return imagem;
   };
-
-  return (
-    tipos[mime] ??
-    null
-  );
-}
-
-// ==================================================
-// BAIXA IMAGEM DA NOTÍCIA
-// ==================================================
-
-async function baixarImagemNoticia(
-  urlImagem,
-  noticiaId,
-) {
-  if (!urlImagem) {
-    return null;
-  }
-
-  try {
-    const resposta =
-      await fetchComTimeout(
-        urlImagem,
-        {
-          redirect:
-            "follow",
-
-          headers: {
-            "User-Agent":
-              "Mozilla/5.0 NTMC-Discord-Bot/1.0",
-
-            Accept:
-              "image/*",
-          },
-        },
-      );
-
-    if (
-      !resposta.ok
-    ) {
-      console.warn(
-        `⚠️ Imagem respondeu HTTP ${resposta.status}`,
-      );
-
-      return null;
-    }
-
-    // ==========================================
-    // MIME
-    // ==========================================
-
-    const mime =
-      (
-        resposta.headers
-          .get(
-            "content-type",
-          ) ||
-        ""
-      )
-        .split(";")[0]
-        .trim()
-        .toLowerCase();
-
-    if (
-      !mime.startsWith(
-        "image/",
-      )
-    ) {
-      console.warn(
-        `⚠️ O arquivo encontrado não é imagem: ${mime}`,
-      );
-
-      return null;
-    }
-
-    // ==========================================
-    // TAMANHO INFORMADO PELO SERVIDOR
-    // ==========================================
-
-    const tamanhoInformado =
-      Number(
-        resposta.headers
-          .get(
-            "content-length",
-          ),
-      );
-
-    if (
-      Number.isFinite(
-        tamanhoInformado,
-      ) &&
-      tamanhoInformado >
-        MAX_IMAGEM_BYTES
-    ) {
-      console.warn(
-        `⚠️ Imagem ignorada: ${(
-          tamanhoInformado /
-          1024 /
-          1024
-        ).toFixed(
-          2,
-        )} MB`,
-      );
-
-      return null;
-    }
-
-    // ==========================================
-    // BAIXA O ARQUIVO
-    // ==========================================
-
-    const arrayBuffer =
-      await resposta
-        .arrayBuffer();
-
-    const buffer =
-      Buffer.from(
-        arrayBuffer,
-      );
-
-    // ==========================================
-    // CONFERE TAMANHO REAL
-    // ==========================================
-
-    if (
-      buffer.length >
-      MAX_IMAGEM_BYTES
-    ) {
-      console.warn(
-        `⚠️ Imagem ignorada: ${(
-          buffer.length /
-          1024 /
-          1024
-        ).toFixed(
-          2,
-        )} MB`,
-      );
-
-      return null;
-    }
-
-    // ==========================================
-    // EXTENSÃO
-    // ==========================================
-
-    const extensao =
-      extensaoPorMime(
-        mime,
-      );
-
-    if (!extensao) {
-      console.warn(
-        `⚠️ Formato não suportado: ${mime}`,
-      );
-
-      return null;
-    }
-
-    const idSeguro =
-      String(
-        noticiaId ||
-        Date.now(),
-      )
-        .replace(
-          /[^a-zA-Z0-9_-]/g,
-          "",
-        );
-
-    const nome =
-      `pubg-news-${idSeguro}.${extensao}`;
-
-    const attachment =
-      new AttachmentBuilder(
-        buffer,
-        {
-          name:
-            nome,
-        },
-      );
-
-    console.log(
-      `🖼️ Imagem PUBG preparada: ${(
-        buffer.length /
-        1024 /
-        1024
-      ).toFixed(
-        2,
-      )} MB`,
-    );
-
-    return {
-      attachment,
-      nome,
-    };
-  } catch (
-    error
-  ) {
-    console.warn(
-      "⚠️ Não consegui baixar a imagem da notícia:",
-      error.message,
-    );
-
-    return null;
-  }
 }
 
 // ==================================================
@@ -908,37 +662,19 @@ async function buscarNoticiasPubg(
     "json",
   );
 
-  const resposta =
-    await fetchComTimeout(
-      url,
-      {
-        headers: {
-          "User-Agent":
-            "NTMC-Discord-Bot/1.0",
-        },
-      },
-    );
-
-  if (
-    !resposta.ok
-  ) {
-    throw new Error(
-      `Steam News respondeu HTTP ${resposta.status}`,
-    );
-  }
-
-  const dados =
-    await resposta.json();
-
-  const noticias =
-    dados.appnews
-      ?.newsitems;
-
-  return Array.isArray(
-    noticias,
-  )
-    ? noticias
-    : [];
+  const { buffer } = await baixarSteam(url, "api");
+  const dados = JSON.parse(buffer.toString("utf8"));
+  const noticias = dados.appnews?.newsitems;
+  if (!Array.isArray(noticias)) return [];
+  const vistos = new Set();
+  return noticias.filter(noticia => {
+    const valor = noticia?.gid;
+    if (typeof valor !== "string" && !Number.isSafeInteger(valor)) return false;
+    const id = String(valor);
+    if (!id.trim() || vistos.has(id)) return false;
+    vistos.add(id);
+    return true;
+  });
 }
 
 // ==================================================
@@ -976,10 +712,7 @@ function criarEmbedNoticia(
       )
 
       .setTitle(
-        `📰 ${
-          noticia.title ||
-          "Nova notícia do PUBG"
-        }`,
+        `📰 ${noticia.title || "Nova notícia do PUBG"}`.slice(0, 256),
       )
 
       .setDescription(
@@ -991,7 +724,7 @@ function criarEmbedNoticia(
       .setFooter({
         text:
           noticia.feedlabel
-            ? `PUBG • ${noticia.feedlabel}`
+            ? `PUBG • ${noticia.feedlabel}`.slice(0, 2048)
             : "PUBG • Steam News",
       });
 
@@ -1004,9 +737,7 @@ function criarEmbedNoticia(
       noticia.url,
     );
 
-  if (
-    urlNoticia
-  ) {
+  if (urlNoticia && urlNoticia.length <= 2048) {
     embed.setURL(
       urlNoticia,
     );
@@ -1014,8 +745,7 @@ function criarEmbedNoticia(
     noticia.url
   ) {
     console.warn(
-      "⚠️ PUBG News recebeu URL inválida:",
-      noticia.url,
+      "⚠️ PUBG News recebeu URL inválida ou longa demais.",
     );
   }
 
@@ -1023,21 +753,9 @@ function criarEmbedNoticia(
   // DATA
   // ==========================================
 
-  if (
-    Number.isFinite(
-      Number(
-        noticia.date,
-      ),
-    )
-  ) {
-    embed.setTimestamp(
-      new Date(
-        Number(
-          noticia.date,
-        ) *
-          1000,
-      ),
-    );
+  const data = new Date(Number(noticia.date) * 1000);
+  if (noticia.date != null && noticia.date !== "" && Number.isFinite(data.getTime())) {
+    embed.setTimestamp(data);
   }
 
   return embed;
@@ -1047,369 +765,137 @@ function criarEmbedNoticia(
 // MONTA EMBED + IMAGEM
 // ==================================================
 
-async function criarPacoteNoticia(
-  noticia,
-) {
-  const embed =
-    criarEmbedNoticia(
-      noticia,
-    );
-
-  // ==========================================
-  // PRIMEIRA TENTATIVA:
-  //
-  // conteúdo da própria notícia.
-  //
-  // Aqui conseguimos reconhecer:
-  //
-  // [img src="{STEAM_CLAN_IMAGE}/..."]
-  // ==========================================
-
-  let imagemUrl =
-    extrairImagemSteam(
-      noticia.contents,
-    );
-
-  // ==========================================
-  // FALLBACK:
-  //
-  // tenta pegar og:image / twitter:image
-  // da página da Steam.
-  // ==========================================
-
-  if (!imagemUrl) {
-    imagemUrl =
-      await buscarImagemPaginaSteam(
-        noticia,
-      );
-  }
-
-  if (!imagemUrl) {
-    console.warn(
-      `⚠️ Nenhuma imagem encontrada para a notícia ${noticia.gid}.`,
-    );
-
-    return {
-      embed,
-      files: [],
-    };
-  }
-
-  console.log(
-    "🖼️ Imagem encontrada:",
-    imagemUrl,
-  );
-
-  // ==========================================
-  // BAIXA
-  // ==========================================
-
-  const imagem =
-    await baixarImagemNoticia(
-      imagemUrl,
-      noticia.gid,
-    );
-
-  if (!imagem) {
-    return {
-      embed,
-      files: [],
-    };
-  }
-
-  // ==========================================
-  // USA O ARQUIVO ANEXADO COMO IMAGEM
-  // DO EMBED.
-  // ==========================================
-
-  embed.setImage(
-    `attachment://${imagem.nome}`,
-  );
-
+async function criarPacoteNoticia(noticia, { obterImagem = prepararImagem, permitirImagem = true } = {}) {
+  const embed = criarEmbedNoticia(noticia);
+  const imagem = permitirImagem ? await obterImagem(noticia) : null;
+  if (!imagem) return { embed, files: [] };
+  embed.setImage(`attachment://${imagem.nome}`);
   return {
     embed,
-
-    files: [
-      imagem.attachment,
-    ],
+    files: [new AttachmentBuilder(imagem.buffer, { name: imagem.nome })],
   };
 }
 
-// ==================================================
-// SALVA ÚLTIMO ID PROCESSADO
-// ==================================================
-
-async function salvarUltimoId(
-  guildId,
-  noticiaId,
-) {
-  await updateGuildConfig(
-    guildId,
-    {
-      pubgNews: {
-        lastNewsId:
-          String(
-            noticiaId,
-          ),
-      },
-    },
-  );
+// Usado tanto pelo monitor quanto pelo /config pubg-news.
+// Nao repete envios com resultado incerto (erro de rede, timeout, etc.).
+async function enviarNoticiaPubg(canal, noticia, content, obterImagem = prepararImagem) {
+  const membroBot = canal.guild?.members?.me;
+  const podeAnexar = membroBot && typeof canal.permissionsFor === "function"
+    ? Boolean(canal.permissionsFor(membroBot)?.has(PermissionFlagsBits.AttachFiles))
+    : true;
+  const { embed, files } = await criarPacoteNoticia(noticia, {
+    obterImagem, permitirImagem: podeAnexar,
+  });
+  const payload = { content, allowedMentions: { parse: [] }, embeds: [embed], files };
+  try {
+    return await canal.send(payload);
+  } catch (error) {
+    // Apenas recusas explicitas: corpo grande ou permissao ausente.
+    if (!files.length || !(error.status === 413 || Number(error.code) === 40005 || Number(error.code) === 50013)) throw error;
+    console.warn("PUBG News: anexo recusado; tentando publicar sem imagem.");
+    return canal.send({ ...payload, embeds: [criarEmbedNoticia(noticia)], files: [] });
+  }
 }
 
-// ==================================================
-// PROCESSA UM SERVIDOR
-// ==================================================
+// Serializa a configuracao manual e cada publicacao do mesmo servidor.
+// Nao bloqueia outros servidores; falhas nao envenenam a fila.
+function comTravaPubgNews(guildId, tarefa) {
+  const anterior = travasGuild.get(guildId) ?? Promise.resolve();
+  const atual = anterior.then(tarefa);
+  const segura = atual.catch(() => {});
+  travasGuild.set(guildId, segura);
+  segura.then(() => {
+    if (travasGuild.get(guildId) === segura) travasGuild.delete(guildId);
+  });
+  return atual;
+}
 
-async function processarGuild(
-  client,
-  guild,
-  noticias,
-) {
-  const config =
-    await getGuildConfig(
-      guild.id,
-    );
+async function salvarUltimoId(guildId, noticiaId) {
+  await updateGuildConfig(guildId, { pubgNews: { lastNewsId: String(noticiaId) } });
+}
 
-  const pubgNews =
-    config.pubgNews;
+function mesmaConfig(atual, esperada) {
+  return Boolean(atual?.active && atual.channelId === esperada.channelId &&
+    String(atual.lastNewsId ?? "") === String(esperada.lastNewsId ?? ""));
+}
 
-  // ==========================================
-  // DESATIVADO
-  // ==========================================
-
-  if (
-    !pubgNews?.active ||
-    !pubgNews?.channelId
-  ) {
+async function processarGuild(client, guild, noticias, obterImagem, pubgNews) {
+  if (!pubgNews?.active || !pubgNews.channelId || !noticias.length) return;
+  const maisRecente = noticias[0];
+  const indice = noticias.findIndex(n => String(n.gid) === String(pubgNews.lastNewsId));
+  if (indice === 0) return;
+  if (!pubgNews.lastNewsId || indice === -1) {
+    // Mantem a politica original: baseline ausente/antigo nao gera enxurrada de noticias.
+    await comTravaPubgNews(guild.id, async () => {
+      const { pubgNews: atual } = await getGuildConfig(guild.id);
+      if (mesmaConfig(atual, pubgNews)) await salvarUltimoId(guild.id, maisRecente.gid);
+    });
     return;
   }
-
-  const noticiaMaisRecente =
-    noticias[0];
-
-  if (
-    !noticiaMaisRecente
-  ) {
+  const canal = await client.channels.fetch(pubgNews.channelId);
+  if (!canal || !canal.isTextBased() || typeof canal.send !== "function" || canal.guildId !== guild.id) {
+    console.warn(`PUBG News: canal invalido no servidor ${guild.id}.`);
     return;
   }
-
-  // ==========================================
-  // PRIMEIRA EXECUÇÃO
-  //
-  // Apenas cria baseline.
-  // ==========================================
-
-  if (
-    !pubgNews.lastNewsId
-  ) {
-    await salvarUltimoId(
-      guild.id,
-      noticiaMaisRecente.gid,
-    );
-
-    return;
-  }
-
-  const ultimoId =
-    String(
-      pubgNews.lastNewsId,
-    );
-
-  // ==========================================
-  // LOCALIZA ÚLTIMA NOTÍCIA ENVIADA
-  // ==========================================
-
-  const indiceUltima =
-    noticias.findIndex(
-      (noticia) =>
-        String(
-          noticia.gid,
-        ) ===
-        ultimoId,
-    );
-
-  // ==========================================
-  // JÁ É A MAIS RECENTE
-  // ==========================================
-
-  if (
-    indiceUltima ===
-    0
-  ) {
-    return;
-  }
-
-  // ==========================================
-  // BASELINE ANTIGO
-  // ==========================================
-
-  if (
-    indiceUltima ===
-    -1
-  ) {
-    console.warn(
-      `📰 PUBG News: baseline antigo não encontrado no servidor ${guild.id}. Atualizando.`,
-    );
-
-    await salvarUltimoId(
-      guild.id,
-      noticiaMaisRecente.gid,
-    );
-
-    return;
-  }
-
-  // ==========================================
-  // NOTÍCIAS NOVAS
-  // ==========================================
-
-  const novasNoticias =
-    noticias
-      .slice(
-        0,
-        indiceUltima,
-      )
-      .reverse();
-
-  // ==========================================
-  // BUSCA CANAL
-  // ==========================================
-
-  let canal;
-
-  try {
-    canal =
-      await client.channels
-        .fetch(
-          pubgNews.channelId,
-        );
-  } catch (
-    error
-  ) {
-    console.error(
-      `Erro ao buscar canal de PUBG News no servidor ${guild.id}:`,
-      error,
-    );
-
-    return;
-  }
-
-  if (
-    !canal ||
-    !canal.isTextBased()
-  ) {
-    console.error(
-      `Canal de PUBG News inválido no servidor ${guild.id}.`,
-    );
-
-    return;
-  }
-
-  // ==========================================
-  // PUBLICA
-  // ==========================================
-
-  for (
-    const noticia
-    of novasNoticias
-  ) {
+  const esperada = { ...pubgNews };
+  for (const noticia of noticias.slice(0, indice).reverse()) {
     try {
-      const {
-        embed,
-        files,
-      } =
-        await criarPacoteNoticia(
-          noticia,
-        );
-
-      await canal.send({
-        content:
-          "📰 **Nova notícia do PUBG!**",
-
-        embeds: [
-          embed,
-        ],
-
-        files,
-
-        allowedMentions: {
-          parse: [],
-        },
+      const enviado = await comTravaPubgNews(guild.id, async () => {
+        const { pubgNews: atual } = await getGuildConfig(guild.id);
+        if (!mesmaConfig(atual, esperada)) return false;
+        await enviarNoticiaPubg(canal, noticia, "📰 **Nova notícia do PUBG!**", obterImagem);
+        // Avanca o cursor somente quando a mensagem for enviada.
+        await salvarUltimoId(guild.id, noticia.gid);
+        return true;
       });
-
-      // Salva somente depois de enviar.
-      await salvarUltimoId(
-        guild.id,
-        noticia.gid,
-      );
-    } catch (
-      error
-    ) {
-      console.error(
-        `Erro ao publicar PUBG News no servidor ${guild.id}:`,
-        error,
-      );
-
+      if (!enviado) break;
+      esperada.lastNewsId = String(noticia.gid);
+    } catch (error) {
+      console.error(`Erro ao publicar PUBG News no servidor ${guild.id}:`, error.message);
       break;
     }
   }
 }
 
-// ==================================================
-// VERIFICA TODOS OS SERVIDORES
-// ==================================================
-
-async function verificarPubgNews(
-  client,
-) {
-  let noticias;
-
-  try {
-    // Para o monitor usamos resumo de 1400
-    // caracteres para evitar buscar 50 notícias
-    // completas a cada 30 minutos.
-    noticias =
-      await buscarNoticiasPubg(
-        LIMITE_NOTICIAS,
-        1400,
-      );
-  } catch (
-    error
-  ) {
-    console.error(
-      "Erro ao consultar notícias do PUBG na Steam:",
-      error,
-    );
-
-    return;
-  }
-
-  if (
-    noticias.length ===
-    0
-  ) {
-    return;
-  }
-
-  for (
-    const guild
-    of client.guilds.cache.values()
-  ) {
+async function executarVerificacao(client) {
+  // Captura o cursor antes da consulta externa. Uma ativacao manual durante a
+  // consulta nao pode fazer o monitor voltar a um baseline mais antigo.
+  const servidores = [];
+  for (const guild of client.guilds.cache.values()) {
     try {
-      await processarGuild(
-        client,
-        guild,
-        noticias,
-      );
-    } catch (
-      error
-    ) {
-      console.error(
-        `Erro ao processar PUBG News no servidor ${guild.id}:`,
-        error,
-      );
+      const { pubgNews } = await getGuildConfig(guild.id);
+      if (pubgNews?.active && pubgNews.channelId) servidores.push([guild, { ...pubgNews }]);
+    } catch (error) {
+      console.error(`Erro ao consultar configuracao de PUBG News no servidor ${guild.id}:`, error.message);
     }
   }
+  if (!servidores.length) return;
+  let noticias;
+  try {
+    noticias = await buscarNoticiasPubg(LIMITE_NOTICIAS, 1400);
+  } catch (error) {
+    console.error("Erro ao consultar noticias do PUBG na Steam:", error.message);
+    return;
+  }
+  if (!noticias.length) return;
+  const obterImagem = criarCacheImagens();
+  for (const [guild, pubgNews] of servidores) {
+    try {
+      await processarGuild(client, guild, noticias, obterImagem, pubgNews);
+    } catch (error) {
+      console.error(`Erro ao processar PUBG News no servidor ${guild.id}:`, error.message);
+    }
+  }
+}
+
+// Single flight: tick, inicializacao ou chamada manual compartilham o ciclo.
+function verificarPubgNews(client) {
+  if (!verificacaoEmAndamento) {
+    verificacaoEmAndamento = executarVerificacao(client).finally(() => {
+      verificacaoEmAndamento = null;
+    });
+  }
+  return verificacaoEmAndamento;
 }
 
 // ==================================================
@@ -1429,9 +915,9 @@ async function iniciarMonitorPubgNews(
     true;
 
   // Primeira verificação ao iniciar.
-  await verificarPubgNews(
-    client,
-  );
+  await verificarPubgNews(client).catch(error => {
+    console.error("Erro na primeira verificacao de PUBG News:", error.message);
+  });
 
   // Depois, a cada 30 minutos.
   setInterval(
@@ -1465,6 +951,8 @@ module.exports = {
   buscarUltimaNoticiaPubg,
   criarEmbedNoticia,
   criarPacoteNoticia,
+  enviarNoticiaPubg,
+  comTravaPubgNews,
   verificarPubgNews,
   iniciarMonitorPubgNews,
 };
