@@ -7,6 +7,9 @@ DISCORD APP NTMC. Consulte estatísticas, acompanhe o ranking do servidor, repro
 > [!IMPORTANT]
 > Antes de iniciar o app, faça uma validação geral com o comando `node --test`.
 
+> Veja o CHANGELOG para mais informações sobre atualizações recentes (https://github.com/Snoow32/NTMC/blob/main/CHANGELOG.md)*
+
+
 ## 1. Baixar o projeto
 
 Instale o [Node.js 24 LTS com npm](https://nodejs.org/en/download). O projeto declara Node.js 22 ou superior, mas a dependência de voz exige pelo menos **22.12.0**. Use o [Git](https://git-scm.com/downloads) para clonar ou baixe o ZIP pelo GitHub.
