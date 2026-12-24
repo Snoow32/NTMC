@@ -3,7 +3,7 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 
 const raiz = path.resolve(__dirname, "..");
-const pastas = ["commands", "database", "events", "services", "utils", "scripts", "tests"];
+const pastas = ["commands", "database", "events", "services", "utils", "scripts", "tests", "dashboard"];
 const extensoes = /\.(?:js|cjs|mjs)$/;
 
 function listarArquivos(pasta, recursivo = true) {

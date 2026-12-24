@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="pt-BR">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111318">
+  <title>NTMC | Painel de gerenciamento</title>
+  <link rel="icon" type="image/jpeg" href="/assets/ntmc/ntmc.jpg">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+
+<body>
+  <header class="topbar"><a class="brand" href="/" aria-label="NTMC início"><img class="brandmark" id="brand-logo"
+        src="/assets/ntmc/ntmc.jpg" alt="" width="48" height="48"><span><strong>NTMC</strong><small>GERENCIAMENTO DE APP</small></span></a>
+    <div id="account" class="account"></div>
+  </header>
+  <main>
+    <section id="login" class="login" hidden>
+      <div class="eyebrow">NTMC / DASHBOARD</div>
+      <h1>Seu servidor.<br><span>Seu controle.</span></h1>
+      <p>Configure o NTMC em seus servidores, sem precisar estar no discord.</p><a class="button discord"
+        href="/auth/discord">Entrar com Discord <span aria-hidden="true">→</span></a>
+      <div class="login-note">Servidores com o NTMC instalado que você tem permissão de gerenciar.</div>
+      <div class="login-features"><span>01 / Login seguro</span><span>02 / Configurações por servidor</span><span>03 /
+          Sua personalização</span></div>
+    </section>
+    <div id="workspace" class="workspace" hidden>
+      <aside class="sidebar">
+        <div class="side-head"><span>SEUS SERVIDORES</span><button type="button" id="refresh" class="icon-button"
+            title="Atualizar servidores" aria-label="Atualizar servidores">↻</button></div>
+        <nav id="servers" aria-label="Servidores disponíveis"></nav>
+        <p class="side-note">Servidores com NTMC nos quais você é dono, administrador ou tem Gerenciar Servidor.</p>
+      </aside>
+      <section class="content">
+        <div id="empty" class="empty">
+          <div class="eyebrow">GERENCIAMENTO</div>
+          <h1>Selecione um servidor</h1>
+          <p>Escolha um servidor na lista para carregar as configurações do NTMC.</p>
+        </div>
+        <div id="detail" hidden>
+          <div class="eyebrow">NTMC / SERVIDOR</div>
+          <div class="guild-header">
+            <div id="guild-mark" class="guild-mark"></div>
+            <div>
+              <h1 id="guild-name"></h1>
+              <p id="guild-id"></p>
+            </div><span id="access-label" class="owner-label">Acesso autorizado</span>
+          </div>
+          <div id="summary" class="summary"></div>
+          <section class="card say-card" id="say-panel" aria-label="Enviar mensagem"></section>
+          <section class="card autokick-card" id="autokick-panel" aria-label="Auto-kick" hidden></section>
+          <div class="section-head">
+            <div>
+              <h2>Configurações</h2>
+              <p>Salve uma seção antes de editar a próxima.</p>
+            </div><button id="reload" class="button secondary" type="button">Atualizar</button>
+          </div>
+          <div id="forms" class="forms"></div>
+          <section class="card rank">
+            <div class="card-head">
+              <div><span class="eyebrow">PUBG / RANKING</span>
+                <h3>Jogadores cadastrados</h3>
+              </div><span id="rank-access" class="read-only">/rank</span>
+            </div>
+            <div id="rank"></div>
+            <p class="hint" id="rank-hint">Gerencie os jogadores PUBG do servidor.</p>
+          </section>
+        </div>
+      </section>
+    </div>
+    <p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
+  </main>
+  <footer>NTMC Clan <span>•</span> Dashboard <span>•</span> Acesso restrito a gestores autorizados</footer>
+</body>
+
+</html>

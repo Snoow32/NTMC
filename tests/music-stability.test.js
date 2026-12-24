@@ -7,7 +7,7 @@ const { EventEmitter } = require("node:events");
 const raiz = path.join(__dirname, "..");
 const URL_VIDEO = "https://www.youtube.com/watch?v=abcdefghijk";
 const silencio = { log() {}, warn() {}, error() {} };
-const playerStatus = { Idle: "idle", Playing: "playing", Paused: "paused", AutoPaused: "autopaused" };
+const playerStatus = { Idle: "idle", Playing: "playing", Paused: "paused", AutoPaused: "autopaused", Buffering: "buffering" };
 const voiceStatus = { Ready: "ready", Destroyed: "destroyed", Disconnected: "disconnected", Connecting: "connecting" };
 const musica = title => ({ title, url: URL_VIDEO });
 const video = (title = "Teste", seconds = 180, url = URL_VIDEO) => ({ videos: [{ title, seconds, url }] });
@@ -68,7 +68,7 @@ function ambiente() {
   }
   const voice = {
     AudioPlayerStatus: playerStatus, VoiceConnectionStatus: voiceStatus, NoSubscriberBehavior: { Pause: "pause" },
-    createAudioPlayer: () => new Player(), createAudioResource: file => ({ file, playStream: { destruido: false, destroy() { this.destruido = true; } } }),
+    createAudioPlayer: () => new Player(), createAudioResource: file => ({ file, playbackDuration: 0, playStream: { destruido: false, destroy() { this.destruido = true; } } }),
     getVoiceConnection: guildId => conexoes.get(guildId),
     joinVoiceChannel(o) { joins++; return criarConexao(o.guildId, o.channelId, hooks.connectStatus); },
     async entersState(c, status, signal) {
@@ -99,12 +99,14 @@ function ambiente() {
   }
   class Builder {
     setName() { return this; } setDescription(v) { this.desc = v; return this; } addStringOption(fn) { fn(new Builder()); return this; }
-    setRequired() { return this; } setColor() { return this; } setTitle() { return this; } setCustomId() { return this; }
-    setEmoji() { return this; } setStyle() { return this; } addComponents(...v) { this.components = v; return this; }
+    setRequired() { return this; } setColor(v) { this.color = v; return this; } setTitle(v) { this.title = v; return this; } setCustomId(v) { this.id = v; return this; }
+    setEmoji(v) { this.emoji = v; return this; } setStyle(v) { this.style = v; return this; } addComponents(...v) { this.components = v; return this; }
+    setLabel(v) { this.label = v; return this; } setDisabled(v) { this.disabled = v; return this; }
+    setThumbnail(v) { this.thumbnail = v; return this; } setFooter(v) { this.footer = v; return this; }
     addFields(...v) { (this.fields ??= []).push(...v); return this; }
   }
   const discord = { SlashCommandBuilder: Builder, ActionRowBuilder: Builder, ButtonBuilder: Builder, EmbedBuilder: Builder,
-    ButtonStyle: {}, MessageFlags: { Ephemeral: 64 }, ComponentType: { Button: 2 } };
+    ButtonStyle: { Secondary: 2, Success: 3, Primary: 1, Danger: 4 }, MessageFlags: { Ephemeral: 64 }, ComponentType: { Button: 2 } };
   class Collector extends EventEmitter {
     stop() { if (!this.stopped) { this.stopped = true; this.emit("end"); } }
     async clicar(i) { await this.listeners("collect")[0](i); }
@@ -131,7 +133,7 @@ function ambiente() {
     "../musicPlayer": service, "../musicConfig": { obterCanal: async () => "texto" },
     "../database/configManager": { getGuildConfig: async () => hooks.config ? hooks.config() : ({ music: { channelId: "texto" }, blockChannels: [] }) },
     "../utils/interactionPolicy": { canalBloqueado: (config, channelId) => config.blockChannels?.includes(channelId) },
-  }, "module.exports._test = { criarEmbed, configurarAtualizadorPainel, encerrarPainelAnterior, criarCollector, garantirPainel, pesquisarVideo };");
+  }, "module.exports._test = { criarEmbed, criarBotoes, formatarTempo, barraProgresso, configurarAtualizadorPainel, encerrarPainelAnterior, criarCollector, garantirPainel, pesquisarVideo };");
   function sessao(guildId = "guild") {
     const dados = service.obterPlayer(guildId), conexao = criarConexao(guildId);
     service.vincularConexao(dados, conexao); return { dados, conexao };
@@ -464,4 +466,178 @@ test("shutdown aguarda download de sessão já retirada do Map por STOP", async 
   await drenar(); assert.equal(finalizou, false);
   a.processos[0].fechar(1); await Promise.all([p, fim]);
   assert.equal(finalizou, true); assert.equal(a.removidas.length, 1);
+});
+
+// Layout: estes casos usam o mesmo player e coletor isolados dos testes anteriores.
+function comMetadados(title = "Faixa de teste", duracao = 180) {
+  return { ...musica(title), duracao, canal: "Canal de teste", solicitante: "123456789012345678" };
+}
+async function tocarNoPainel(a, duracao = 180) {
+  a.hooks.search = () => Promise.resolve({ videos: [{ title: "Faixa de teste", seconds: duracao, url: URL_VIDEO, author: { name: "Canal de teste" } }] });
+  const i = a.interaction(); i.user.id = "123456789012345678";
+  await a.command.execute(i);
+  await ate(() => a.processos.length === 1);
+  const d = a.service.musicas.get("guild");
+  a.processos[0].fechar(); await ate(() => d.tocando); await drenar();
+  return d;
+}
+function ultimoEmbed(d) { return d.painel.edits.at(-1).embeds[0]; }
+function botoes(d, a) { return a.command._test.criarBotoes(d).components; }
+
+test("novo painel usa identidade NTMC, título, canal, capa e solicitante", async () => {
+  const a = ambiente(), d = await tocarNoPainel(a);
+  assert.equal(d.atual.duracao, 180);
+  assert.equal(d.atual.canal, "Canal de teste");
+  const embed = ultimoEmbed(d);
+  assert.equal(embed.color, 0xF5AA28);
+  assert.match(embed.title, /NTMC Music/);
+  assert.match(embed.desc, /REPRODUZINDO AGORA/);
+  assert.ok(embed.desc.includes(`[Faixa de teste](${URL_VIDEO})`));
+  assert.match(embed.desc, /Canal de teste/);
+  assert.match(embed.desc, /Pedido por <@123456789012345678>/);
+  assert.equal(embed.thumbnail, "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg");
+  assert.deepEqual(Array.from(d.painel.edits.at(-1).allowedMentions.parse), []);
+  await a.service.encerrarSessao(d);
+});
+
+test("barra usa tempo do recurso atual e não o relógio de parede", () => {
+  const a = ambiente(), d = a.sessao().dados;
+  d.atual = comMetadados();
+  const r = { playbackDuration: 90000 };
+  d.faixa = { resource: r }; d.player.state = { status: "playing", resource: r };
+  assert.equal(a.command._test.barraProgresso(d), "`01:30` ▰▰▰▰▰▰▱▱▱▱▱▱ `03:00`");
+  r.playbackDuration = 999999;
+  assert.equal(a.command._test.barraProgresso(d), "`03:00` ▰▰▰▰▰▰▰▰▰▰▰▰ `03:00`");
+  d.player.state.resource = { playbackDuration: 1000 };
+  assert.equal(a.command._test.barraProgresso(d), null);
+});
+
+test("download e metadados ausentes não inventam progresso", () => {
+  const a = ambiente(), d = a.sessao().dados;
+  d.atual = comMetadados(); d.baixando = true; d.aguardandoDownload = true;
+  assert.match(a.command._test.criarEmbed(d).desc, /AGUARDANDO VAGA/);
+  d.aguardandoDownload = false;
+  const e = a.command._test.criarEmbed(d);
+  assert.match(e.desc, /PREPARANDO ÁUDIO/); assert.match(e.desc, /Duração: `03:00`/);
+  assert.doesNotMatch(e.desc, /▰|▱/);
+  d.atual = musica("Sem duração");
+  assert.doesNotMatch(a.command._test.criarEmbed(d).desc, /Duração:|▰|▱/);
+});
+
+test("fila mostra quantidade, duração, numeração e músicas restantes", () => {
+  const a = ambiente(), d = a.sessao().dados;
+  d.fila = Array.from({ length: 50 }, (_, i) => comMetadados(`Faixa ${i + 1}`, 180));
+  const campos = a.command._test.criarEmbed(d).fields;
+  assert.equal(campos.find(f => f.name === "Na fila").value, "50/50");
+  assert.equal(campos.find(f => f.name === "Duração da fila").value, "2:30:00");
+  const fila = campos.find(f => f.name.includes("Próximas")).value;
+  assert.match(fila, /\*\*01\*\* · Faixa 1/); assert.match(fila, /\+ 40 músicas na fila/);
+  assert.ok(fila.length <= 1024);
+});
+
+test("fila com duração desconhecida indica apenas tempo conhecido", () => {
+  const a = ambiente(), d = a.sessao().dados;
+  d.fila = [comMetadados("A", 90), musica("B")];
+  assert.equal(a.command._test.criarEmbed(d).fields.find(f => f.name === "Duração da fila").value, "≥ 01:30");
+});
+
+test("título de vídeo não injeta link Markdown, capa arbitrária nem novas linhas", () => {
+  const a = ambiente(), d = a.sessao().dados;
+  d.atual = { ...comMetadados("] (https://evil.invalid)\n**@everyone**"), url: "https://evil.invalid/x" };
+  d.fila = Array.from({ length: 50 }, () => comMetadados("*[]`\\😀".repeat(150)));
+  const e = a.command._test.criarEmbed(d);
+  assert.equal(e.thumbnail, undefined);
+  assert.ok(e.desc.includes("\\] \\(https://evil.invalid\\)"));
+  assert.ok(e.desc.includes("\\*\\*@everyone\\*\\*"));
+  assert.ok(e.fields.find(f => f.name.includes("Próximas")).value.length <= 1024);
+});
+
+test("controles exibem pausar ou retomar conforme o estado, sem botões fictícios", () => {
+  const a = ambiente(), d = a.sessao().dados;
+  let b = botoes(d, a);
+  assert.deepEqual(Array.from(b, x => x.id), ["music_pause", "music_skip", "music_stop"]);
+  assert.equal(b[0].disabled, true); assert.equal(b[1].disabled, true); assert.equal(b[2].disabled, false);
+  d.player.state.status = "playing";
+  b = botoes(d, a); assert.equal(b[0].label, "Pausar"); assert.equal(b[0].disabled, false); assert.equal(b[1].disabled, false);
+  d.player.state.status = "paused";
+  b = botoes(d, a); assert.equal(b[0].id, "music_resume"); assert.equal(b[0].label, "Retomar"); assert.equal(b[0].disabled, false);
+  d.player.state.status = "autopaused";
+  b = botoes(d, a); assert.equal(b[0].disabled, true);
+});
+
+test("painel atualiza progresso a cada 20s e para de editar durante pausa", async () => {
+  const a = ambiente(), d = await tocarNoPainel(a);
+  const r = d.faixa.resource; const painel = d.painel;
+  let edits = painel.edits.length;
+  r.playbackDuration = 20000; a.avancar(19999); await drenar(); assert.equal(painel.edits.length, edits);
+  a.avancar(1); await drenar(); assert.equal(painel.edits.length, edits + 1);
+  assert.match(ultimoEmbed(d).desc, /`00:20`/);
+  await a.clique(d, "music_pause"); await drenar(); edits = painel.edits.length;
+  assert.equal(d.timerProgresso, null); assert.match(ultimoEmbed(d).desc, /PAUSADA/);
+  a.avancar(60000); await drenar(); assert.equal(painel.edits.length, edits);
+  await a.clique(d, "music_resume"); await drenar(); assert.ok(d.timerProgresso);
+  await a.service.encerrarSessao(d);
+});
+
+test("mudanças de estado do player atualizam buffering e pausa automática", async () => {
+  const a = ambiente(), d = await tocarNoPainel(a), r = d.faixa.resource;
+  function mudar(status) { const anterior = d.player.state; d.player.state = { status, resource: r }; d.player.emit("stateChange", anterior, d.player.state); }
+  mudar("buffering"); await drenar(); assert.match(ultimoEmbed(d).desc, /CARREGANDO ÁUDIO/); assert.equal(d.timerProgresso, null);
+  mudar("playing"); await drenar(); assert.match(ultimoEmbed(d).desc, /REPRODUZINDO AGORA/); assert.ok(d.timerProgresso);
+  mudar("autopaused"); await drenar(); assert.match(ultimoEmbed(d).desc, /PAUSADA AUTOMATICAMENTE/); assert.equal(d.timerProgresso, null);
+  await a.service.encerrarSessao(d);
+});
+
+test("edição periódica lenta não acumula novas edições de progresso", async () => {
+  const a = ambiente(), d = await tocarNoPainel(a), painel = d.painel, b = pendente();
+  a.hooks.edit = () => b.promise;
+  const inicial = painel.edits.length; a.avancar(20000); await drenar();
+  assert.equal(painel.edits.length, inicial + 1);
+  a.avancar(100000); await drenar(); assert.equal(painel.edits.length, inicial + 1);
+  b.resolve(); await drenar(); assert.ok(d.timerProgresso);
+  a.hooks.edit = null; await a.service.encerrarSessao(d);
+});
+
+test("STOP encerra timer, listener e botões sem novas edições atrasadas", async () => {
+  const a = ambiente(), d = await tocarNoPainel(a), painel = d.painel;
+  assert.ok(d.timerProgresso); assert.equal(d.player.listenerCount("stateChange"), 1);
+  await a.service.encerrarSessao(d); await drenar();
+  assert.equal(d.timerProgresso, null); assert.equal(d.player.listenerCount("stateChange"), 0);
+  const ultimo = painel.edits.at(-1); assert.equal(ultimo.components.length, 0);
+  assert.match(ultimo.embeds[0].desc, /SESSÃO ENCERRADA/); assert.equal(ultimo.embeds[0].thumbnail, undefined);
+  const edits = painel.edits.length; a.avancar(120000); await drenar(); assert.equal(painel.edits.length, edits);
+});
+
+test("falha de edição periódica desativa timer e permite recriar painel", async () => {
+  const a = ambiente(), d = await tocarNoPainel(a), antigo = d.painel;
+  a.hooks.edit = p => { if (p === antigo) throw Error("mensagem apagada"); };
+  a.avancar(20000); await drenar(); assert.equal(d.painel, null); assert.equal(d.timerProgresso, null);
+  assert.equal(d.player.listenerCount("stateChange"), 0);
+  await a.command.execute(a.interaction()); await drenar();
+  assert.notEqual(d.painel, antigo); assert.ok(d.timerProgresso); assert.equal(d.player.listenerCount("stateChange"), 1);
+  await a.service.encerrarSessao(d);
+});
+
+test("fim da faixa sem fila desliga progresso, mantendo STOP até inatividade", async () => {
+  const a = ambiente(), d = await tocarNoPainel(a), painel = d.painel;
+  d.player.stop(); await ate(() => !d.faixa && !d.limpando); await drenar();
+  assert.equal(d.timerProgresso, null); assert.match(ultimoEmbed(d).desc, /AGUARDANDO MÚSICA/);
+  assert.equal(botoes(d, a)[2].disabled, false);
+  assert.ok(d.timerInatividade);
+  a.avancar(300000); await drenar(); assert.equal(d.encerrado, true);
+  assert.equal(painel.edits.at(-1).components.length, 0);
+});
+
+test("transferência do painel desativa o antigo e mantém apenas um timer e listener", async () => {
+  const a = ambiente(), d = await tocarNoPainel(a), antigo = d.painel;
+  const outro = a.interaction("guild", "música", "outro-texto");
+  await a.command._test.garantirPainel(outro, d, "guild"); await drenar();
+  assert.notEqual(d.painel, antigo);
+  assert.match(antigo.edits.at(-1).embeds[0].desc, /PAINEL SUBSTITUÍDO/);
+  assert.equal(antigo.edits.at(-1).components.length, 0);
+  assert.equal(d.player.listenerCount("stateChange"), 1);
+  const edits = antigo.edits.length;
+  a.avancar(20000); await drenar(); assert.equal(antigo.edits.length, edits);
+  assert.ok(d.timerProgresso);
+  await a.service.encerrarSessao(d);
 });

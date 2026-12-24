@@ -16,6 +16,8 @@ const { getGuildConfig } = require("../database/configManager");
 const { canalBloqueado } = require("../utils/interactionPolicy");
 
 const LIMITE_FILA = 50;
+const INTERVALO_PROGRESSO_MS = 20_000;
+const COR_MUSIC = 0xF5AA28;
 const COOLDOWN_MUSIC_MS = 5000;
 const TIMEOUT_BUSCA_MS = 15_000;
 const LIMITE_BUSCAS = 8;
@@ -42,8 +44,11 @@ function privado(content) {
 }
 
 function cortar(valor, limite) {
-  const texto = String(valor ?? "");
-  return texto.length <= limite ? texto : texto.slice(0, limite - 1) + "…";
+  const texto = String(valor ?? "").toWellFormed();
+  if (texto.length <= limite) return texto;
+  // Não deixa um par substituto UTF-16 incompleto ao limitar o título.
+  const parte = texto.slice(0, limite - 1);
+  return parte.replace(/[\uD800-\uDBFF]$/u, "") + "…";
 }
 
 // A biblioteca yt-search não oferece cancelamento via signal nesta integração.
@@ -86,41 +91,162 @@ function pesquisarVideo(consulta, guildId, signal) {
   });
 }
 
-function criarBotoes() {
+// Textos da pesquisa são dados externos, não Markdown de confiança.
+function textoPainel(valor, limite, fallback = "—") {
+  const texto = String(valor ?? "").toWellFormed().replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim();
+  let saida = "";
+  for (const caractere of texto) {
+    const parte = /[\\`*_~|\[\]()<>#!]/u.test(caractere) ? "\\" + caractere : caractere;
+    if (saida.length + parte.length > limite - 1) return saida + "…";
+    saida += parte;
+  }
+  return saida || fallback;
+}
+
+function formatarTempo(segundos) {
+  if (!Number.isFinite(segundos) || segundos < 0) return "—";
+  const total = Math.floor(segundos);
+  const minutos = String(Math.floor(total / 60) % 60).padStart(2, "0");
+  const seg = String(total % 60).padStart(2, "0");
+  const horas = Math.floor(total / 3600);
+  return horas ? `${horas}:${minutos}:${seg}` : `${minutos}:${seg}`;
+}
+
+function duracaoFaixa(musica) {
+  const duracao = musica?.duracao;
+  return Number.isFinite(duracao) && duracao > 0 && duracao <= LIMITE_DURACAO_SEG ? duracao : null;
+}
+
+function barraProgresso(dados) {
+  const total = duracaoFaixa(dados.atual);
+  const recurso = dados.faixa?.resource;
+  const reproduzido = recurso?.playbackDuration;
+  if (total == null || !recurso || dados.player.state.resource !== recurso ||
+      !Number.isFinite(reproduzido) || reproduzido < 0) return null;
+  const atual = Math.min(total, reproduzido / 1000);
+  const preenchido = Math.floor(atual / total * 12);
+  return `\`${formatarTempo(atual)}\` ${"▰".repeat(preenchido)}${"▱".repeat(12 - preenchido)} \`${formatarTempo(total)}\``;
+}
+
+function criarBotoes(dados) {
+  const status = dados.player.state.status;
+  const tocando = status === AudioPlayerStatus.Playing;
+  const pausada = status === AudioPlayerStatus.Paused;
+  const podePular = !dados.baixando && !dados.encerrado &&
+    (tocando || pausada || status === AudioPlayerStatus.AutoPaused ||
+      status === AudioPlayerStatus.Buffering);
   const botoes = [
-    ["music_prev", "⏮️", ButtonStyle.Secondary],
-    ["music_pause", "⏸️", ButtonStyle.Secondary],
-    ["music_resume", "▶️", ButtonStyle.Success],
-    ["music_skip", "⏭️", ButtonStyle.Primary],
-    ["music_stop", "⏹️", ButtonStyle.Danger],
+    pausada
+      ? ["music_resume", "▶️", "Retomar", ButtonStyle.Success, dados.encerrado]
+      : ["music_pause", "⏸️", "Pausar", ButtonStyle.Secondary, !tocando || dados.encerrado],
+    ["music_skip", "⏭️", "Pular", ButtonStyle.Primary, !podePular],
+    ["music_stop", "⏹️", "STOP", ButtonStyle.Danger, dados.encerrado],
   ];
-  return new ActionRowBuilder().addComponents(...botoes.map(([id, emoji, style]) =>
-    new ButtonBuilder().setCustomId(id).setEmoji(emoji).setStyle(style)));
+  return new ActionRowBuilder().addComponents(...botoes.map(([id, emoji, label, style, disabled]) =>
+    new ButtonBuilder().setCustomId(id).setEmoji(emoji).setLabel(label).setStyle(style).setDisabled(Boolean(disabled))));
 }
 
 function obterStatus(dados) {
-  if (dados.encerrado) return "⏹️ Parada";
-  if (dados.aguardandoDownload) return "⏳ Aguardando vaga de download";
-  if (dados.baixando) return "⏳ Preparando";
-  if (dados.player.state.status === AudioPlayerStatus.Playing) return "▶️ Tocando";
-  if (dados.player.state.status === AudioPlayerStatus.Paused) return "⏸️ Pausada";
-  if (dados.player.state.status === AudioPlayerStatus.AutoPaused) return "⏸️ Pausada automaticamente";
-  return "⏹️ Parada";
+  if (dados.encerrado) return "⏹️ SESSÃO ENCERRADA";
+  if (dados.aguardandoDownload) return "⏳ AGUARDANDO VAGA DE DOWNLOAD";
+  if (dados.baixando) return "⏳ PREPARANDO ÁUDIO";
+  if (dados.player.state.status === AudioPlayerStatus.Playing) return "▶️ REPRODUZINDO AGORA";
+  if (dados.player.state.status === AudioPlayerStatus.Paused) return "⏸️ PAUSADA";
+  if (dados.player.state.status === AudioPlayerStatus.AutoPaused) return "⏸️ PAUSADA AUTOMATICAMENTE";
+  if (dados.player.state.status === AudioPlayerStatus.Buffering) return "⏳ CARREGANDO ÁUDIO";
+  if (dados.limpando || dados.fila.length) return "⏳ PREPARANDO PRÓXIMA FAIXA";
+  return "🎵 AGUARDANDO MÚSICA";
+}
+
+function formatarFila(fila) {
+  if (!fila.length) return "A fila está vazia.";
+  const linhas = fila.slice(0, 10).map((m, i) => {
+    const duracao = duracaoFaixa(m);
+    return `**${String(i + 1).padStart(2, "0")}** · ${textoPainel(m.title, 65, "Música")}${duracao == null ? "" : `  ·  \`${formatarTempo(duracao)}\``}`;
+  });
+  // Reserva espaço para o contador e nunca corta uma sequência Markdown.
+  const exibidas = [];
+  for (const linha of linhas) {
+    if ([...exibidas, linha].join("\n").length > 960) break;
+    exibidas.push(linha);
+  }
+  const restantes = fila.length - exibidas.length;
+  if (restantes) exibidas.push(`*+ ${restantes} ${restantes === 1 ? "música" : "músicas"} na fila*`);
+  return exibidas.join("\n");
 }
 
 function criarEmbed(dados) {
-  const embed = new EmbedBuilder().setColor("#9146FF").setTitle("🎶 Player de música")
-    .setDescription(dados.atual
-      ? `**Agora:**\n[${cortar(dados.atual.title, 160)}](${dados.atual.url})`
-      : "Nenhuma música tocando no momento.")
-    .addFields({ name: "Status", value: obterStatus(dados), inline: true });
-  if (dados.fila.length) {
-    // Dez títulos cabem no limite de 1024 caracteres do campo, inclusive numeração.
-    const lista = dados.fila.slice(0, 10).map((m, i) => `**${i + 1}.** ${cortar(m.title, 90)}`).join("\n");
-    embed.addFields({ name: "📜 Próximas músicas", value: cortar(lista, 1024) });
-  } else embed.addFields({ name: "📜 Fila", value: "Nenhuma música na fila." });
-  if (dados.ultimoErro) embed.addFields({ name: "Aviso", value: dados.ultimoErro });
-  return embed;
+  const atual = dados.encerrado ? null : dados.atual;
+  const embed = new EmbedBuilder().setColor(dados.encerrado ? 0x747F8D : COR_MUSIC)
+    .setTitle("🎧 NTMC Music");
+  const partes = [`**${obterStatus(dados)}**`];
+  if (atual) {
+    const title = textoPainel(atual.title, 220, "Música");
+    const url = urlVideo(atual.url);
+    partes.push(url ? `**[${title}](${url})**` : `**${title}**`);
+    if (atual.canal) partes.push(textoPainel(atual.canal, 120));
+    const progresso = barraProgresso(dados);
+    const duracao = duracaoFaixa(atual);
+    if (progresso) partes.push(progresso);
+    else if (duracao != null) partes.push(`Duração: \`${formatarTempo(duracao)}\``);
+    if (url) {
+      const id = new URL(url).searchParams.get("v");
+      embed.setThumbnail(`https://i.ytimg.com/vi/${id}/hqdefault.jpg`);
+    }
+    if (/^\d{17,20}$/.test(atual.solicitante ?? "")) {
+      partes.push(`Pedido por <@${atual.solicitante}>`);
+    }
+  } else {
+    partes.push(dados.encerrado ? "Reprodução encerrada e fila limpa." : "Adicione uma música com \`/music\` para começar.");
+  }
+  embed.setDescription(partes.join("\n"));
+  if (!dados.encerrado) {
+    const total = dados.fila.reduce((soma, m) => soma + (duracaoFaixa(m) ?? 0), 0);
+    const completa = dados.fila.every(m => duracaoFaixa(m) != null);
+    const quantidade = `${dados.fila.length}/${LIMITE_FILA}`;
+    const tempo = total > 0 ? `${completa ? "" : "≥ "}${formatarTempo(total)}` : "—";
+    embed.addFields(
+      { name: "Na fila", value: quantidade, inline: true },
+      { name: "Duração da fila", value: tempo, inline: true },
+      { name: "📜 Próximas músicas", value: formatarFila(dados.fila) },
+    );
+    if (dados.ultimoErro) embed.addFields({ name: "⚠️ Aviso", value: textoPainel(dados.ultimoErro, 900) });
+  }
+  return embed.setFooter({ text: dados.encerrado ? "NTMC • Sessão finalizada" : "NTMC Music • Progresso aproximado a cada 20 s" });
+}
+
+function pararProgresso(dados) {
+  clearTimeout(dados.timerProgresso);
+  dados.timerProgresso = null;
+}
+
+function desligarAtualizacaoPainel(dados) {
+  pararProgresso(dados);
+  if (dados.listenerEstadoPainel) dados.player.off("stateChange", dados.listenerEstadoPainel);
+  dados.listenerEstadoPainel = null;
+}
+
+// Apenas uma edição periódica pendente. A próxima é agendada depois da conclusão
+// da anterior: uma resposta lenta do Discord não acumula ticks de progresso.
+function agendarProgresso(dados, painel) {
+  if (!sessaoAtiva(dados) || dados.painel !== painel ||
+      dados.player.state.status !== AudioPlayerStatus.Playing || !dados.faixa?.resource) {
+    pararProgresso(dados);
+    return;
+  }
+  if (dados.timerProgresso || dados.atualizandoProgresso) return;
+  dados.timerProgresso = setTimeout(async () => {
+    dados.timerProgresso = null;
+    if (!sessaoAtiva(dados) || dados.painel !== painel ||
+        dados.player.state.status !== AudioPlayerStatus.Playing || !dados.faixa?.resource) return;
+    dados.atualizandoProgresso = true;
+    try { await dados.atualizarPainel?.(); } catch { /* O painel será recriado no próximo pedido. */ }
+    finally {
+      dados.atualizandoProgresso = false;
+      if (sessaoAtiva(dados) && dados.painel) agendarProgresso(dados, dados.painel);
+    }
+  }, INTERVALO_PROGRESSO_MS);
+  dados.timerProgresso.unref?.();
 }
 
 // Edições do mesmo painel são serializadas. Uma edição antiga nunca reativa
@@ -133,14 +259,28 @@ function enfileirarEdicao(dados, tarefa) {
 }
 
 function configurarAtualizadorPainel(dados) {
+  if (!dados.listenerEstadoPainel) {
+    dados.listenerEstadoPainel = (anterior, estado) => {
+      if (!sessaoAtiva(dados) || !dados.painel || anterior.status === estado.status) return;
+      if (estado.status !== AudioPlayerStatus.Playing) pararProgresso(dados);
+      // O motor já atualiza Idle após finalizar a faixa. Aqui acompanhamos
+      // o buffering e a pausa automática, além das transições para Playing.
+      if (estado.status !== AudioPlayerStatus.Idle) {
+        void Promise.resolve(dados.atualizarPainel?.()).catch(() => {});
+      }
+    };
+    dados.player.on("stateChange", dados.listenerEstadoPainel);
+  }
   dados.atualizarPainel = () => {
     const painel = dados.painel;
     return enfileirarEdicao(dados, async () => {
       if (dados.encerrado || !painel || dados.painel !== painel) return;
       try {
-        await painel.edit({ content: null, embeds: [criarEmbed(dados)], components: [criarBotoes()] });
+        await painel.edit({ content: null, embeds: [criarEmbed(dados)], components: [criarBotoes(dados)], allowedMentions: { parse: [] } });
+        if (dados.painel === painel) agendarProgresso(dados, painel);
       } catch (error) {
         if (dados.painel === painel) {
+          desligarAtualizacaoPainel(dados);
           dados.collector?.stop("painel_indisponivel");
           dados.collector = null;
           dados.painel = null;
@@ -153,14 +293,19 @@ function configurarAtualizadorPainel(dados) {
 
 function encerrarPainelAnterior(dados) {
   const painel = dados.painel;
+  desligarAtualizacaoPainel(dados);
   dados.collector?.stop("substituido");
   dados.collector = null;
   dados.painel = null;
   dados.atualizarPainel = null;
   if (!painel) return Promise.resolve();
-  return enfileirarEdicao(dados, () => painel.edit(dados.encerrado
-    ? { embeds: [criarEmbed(dados)], components: [] }
-    : { components: [] }).catch(() => {}));
+  return enfileirarEdicao(dados, () => painel.edit({
+    embeds: [dados.encerrado ? criarEmbed(dados) : new EmbedBuilder()
+      .setColor(0x747F8D).setTitle("🎧 NTMC Music")
+      .setDescription("**PAINEL SUBSTITUÍDO**\nUse o novo painel de música deste servidor.")
+      .setFooter({ text: "NTMC • Painel inativo" })],
+    components: [], allowedMentions: { parse: [] },
+  }).catch(() => {}));
 }
 
 function criarCollector(dados, guildId) {
@@ -242,7 +387,7 @@ async function garantirPainel(interaction, dados, guildId) {
         return;
       }
     }
-    const painel = await interaction.channel.send({ embeds: [criarEmbed(dados)], components: [criarBotoes()], allowedMentions: { parse: [] } });
+    const painel = await interaction.channel.send({ embeds: [criarEmbed(dados)], components: [criarBotoes(dados)], allowedMentions: { parse: [] } });
     if (!sessaoAtiva(dados)) {
       await painel.edit({ embeds: [criarEmbed(dados)], components: [] }).catch(() => {});
       return;
@@ -250,6 +395,7 @@ async function garantirPainel(interaction, dados, guildId) {
     dados.painel = painel;
     configurarAtualizadorPainel(dados);
     criarCollector(dados, guildId);
+    agendarProgresso(dados, painel);
   })();
   dados.criandoPainel = operacao;
   try { await operacao; }
@@ -345,11 +491,11 @@ module.exports = {
       if (!continuaNaCall() || getVoiceConnection(guildId) !== conexao || conexao.joinConfig.channelId !== canal.id) return responder("❌ A conexão de voz mudou. Envie o pedido novamente.");
       if (dados.fila.length >= LIMITE_FILA) return responder(`❌ A fila atingiu o limite de **${LIMITE_FILA} músicas** enquanto seu pedido estava sendo processado.`);
       const title = cortar(video.title || "Música", 160);
-      dados.fila.push({ title, url });
+      dados.fila.push({ title, url, duracao, canal: cortar(video.author?.name, 120), solicitante: interaction.user.id });
       atualizarInatividade(dados);
       void tocarProxima(guildId, dados).catch(error => console.error("Erro ao iniciar reprodução:", error));
       void Promise.resolve(dados.atualizarPainel?.()).catch(() => {});
-      return responder(`🎵 **${title}** foi adicionada à fila!`);
+      return responder(`🎵 **${textoPainel(title, 220, "Música")}** foi adicionada à fila!`);
     } catch (error) {
       if (!interaction.deferred && !interaction.replied) throw error;
       if (error.usuario) return responder("❌ " + error.message);

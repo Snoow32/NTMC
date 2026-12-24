@@ -2,7 +2,7 @@
 
 DISCORD APP NTMC. Consulte estatísticas, acompanhe o ranking do servidor, reproduza músicas em canais de voz e gerencie a comunidade pelo Discord.
 
-[Instalação](#1-baixar-o-projeto) · [Discord](#2-configurar-o-discord) · [Configuração local](#3-instalar-as-dependências-e-criar-o-env) · [Música](#4-configurar-música-opcional) · [Execução](#5-iniciar-e-validar) · [Comandos](#comandos)
+[Instalação](#1-baixar-o-projeto) · [Discord](#2-configurar-o-discord) · [Configuração local](#3-instalar-as-dependências-e-criar-o-env) · [Música](#4-configurar-música-opcional) · [Execução](#5-iniciar-e-validar) · [Comandos](#comandos) · [Painel web](#painel-web-opcional)
 
 > [!IMPORTANT]
 > Antes de iniciar o app, faça uma validação geral com `npm test` e `npm run check`.
@@ -196,6 +196,71 @@ Os avisos incluem inicialização, encerramento solicitado (antes de desconectar
 As configurações e o marcador da última execução ficam no SQLite. Se o host desligar abruptamente, perder a internet, ou o processo for finalizado à força, o bot pode não conseguir avisar naquele instante. Na próxima inicialização, informa se a execução anterior não terminou normalmente. Uma falha anterior ao acesso ao banco não pode ser registrada. Avisos são entregues na medida em que o Discord/REST estiver disponível; não substituem monitoramento externo de uptime. Use uma única instância do bot por banco de dados.
 
 **Após atualizar esta funcionalidade:** execute `npm run deploy` uma vez para registrar `/status` (substitui `/stats`) e o novo `/config status`. A inicialização criará duas novas tabelas no SQLite, sem alterar as tabelas e configurações existentes. Faça backup do banco antes de atualizar.
+
+## Painel web (opcional)
+
+O dashboard permite gerenciar o NTMC pela internet **quando hospedado com HTTPS**, ou localmente para desenvolvimento. É um processo separado do bot e utiliza o mesmo `database/bot.db`. Não cria outro cliente Gateway nem exige nova dependência.
+
+### Configurar o login Discord
+
+1. Abra a aplicação do NTMC no [Discord Developer Portal](https://discord.com/developers/applications). Em **OAuth2**, copie o **Client Secret** para `DISCORD_CLIENT_SECRET` no seu `.env` privado. Não é o token do bot.
+2. Em **OAuth2 → Redirects**, adicione exatamente `http://localhost:3000/auth/discord/callback` e salve. Se escolher outra porta/origem, registre a URL correspondente.
+3. Acrescente ao `.env` (não substitua os valores existentes):
+
+```dotenv
+DISCORD_CLIENT_SECRET=
+DASHBOARD_PORT=3000
+DASHBOARD_ORIGIN=http://localhost:3000
+```
+
+O painel usa também `CLIENT_ID` e `DISCORD_TOKEN` da mesma aplicação. Nunca publique esses valores nem o banco. O login usa OAuth2 Authorization Code com PKCE e os escopos `identify guilds`.
+
+### Iniciar
+
+Mantenha `npm start` em um terminal. Em outro, na mesma pasta:
+
+```sh
+npm run dashboard
+```
+
+Abra [http://localhost:3000](http://localhost:3000), clique em **Entrar com Discord** e autorize. O painel mostra servidores em que o NTMC está instalado e você é dono, tem **Administrador** (`ADMINISTRATOR`) ou **Gerenciar Servidor** (`MANAGE_GUILD`). A permissão real é verificada pela API do Discord em cada acesso e novamente antes de gravar; o nome de um cargo não concede acesso. Para quem não é dono, a ativação de auto-role respeita também a hierarquia do usuário. Quem tem apenas Gerenciar Servidor precisa ainda de Gerenciar Cargos para configurar auto-role (sem conceder permissões que não possui) e de Ver Registro de Auditoria para configurar auditoria. As sessões expiram em até uma hora e ficam apenas na memória do processo. O botão Sair encerra a sessão local; a autorização concedida à aplicação pode ser revogada no Discord em Aplicativos autorizados. O encerramento do painel não encerra o bot.
+
+### Recursos
+
+| Seção | Configuração |
+| --- | --- |
+| Boas-vindas | Canal de texto ou desativação |
+| Auditoria | Canal, ativação e prazo de exclusão (0 = nunca, até 7 dias) |
+| Auto-role | Cargos de membros e bots, com validação de hierarquia; o painel rejeita cargos com Administrator |
+| Música | Canal de texto permitido, ou sem restrição |
+| PUBG News | Canal e ativação |
+| Status | Canal de avisos ou desativação |
+| Canais bloqueados | Adição e remoção |
+| Ranking PUBG (`/rank add`, `remove`, `reset`, `list`) | Consulta, adição por nick PUBG PC, remoção individual e limpeza com confirmação |
+| Enviar mensagem (`/say`) | Seleção de canal de texto e envio de mensagem como NTMC, até 2.000 caracteres |
+| Auto-kick (`/autokick set` e `list`) | Buscar membros, ativar e desativar pares e consultar regras ativas |
+
+Cada cartão tem seu próprio botão Salvar; salve uma seção antes de editar a próxima. Não é preciso reiniciar o bot. O monitor de notícias usa a nova configuração no próximo ciclo e, se ativado pela web, estabelece a publicação mais recente como baseline, sem enviá-la imediatamente. Para enviar a notícia atual na ativação use `/config pubg-news`. O canal de status configurado pela web vale a partir do próximo evento, sem enviar mensagem de teste; `/config status` mantém a confirmação por mensagem. Uma operação já em andamento pode terminar no canal anterior.
+
+### Enviar mensagem pelo painel
+
+Selecione um servidor e, no cartão **Enviar mensagem**, escolha o canal de destino, escreva a mensagem e clique em **Enviar mensagem**. Assim como `/say` no Discord, esse recurso é exclusivo de donos e membros com permissão Administrador; Gerenciar Servidor sozinho não é suficiente. O backend verifica a autorização novamente, o canal do servidor, as permissões do NTMC e os canais bloqueados. O limite é de 2.000 caracteres e um envio a cada cinco segundos por servidor. Menções a usuários, cargos, `@everyone` e `@here` não disparam notificações. O painel não repete automaticamente uma tentativa de envio que falhou: se a confirmação não chegar, confira o canal antes de tentar novamente.
+
+### Auto-kick pelo painel
+
+Somente donos e administradores têm acesso ao cartão **Auto-kick de voz**, tal como os comandos `/autokick`. Busque o **membro kickado** e o **membro protegido** pelo início do nome de usuário ou apelido, ou pelo ID exato; selecione os resultados e clique em **Ativar regra**. A lista mostra somente as regras ativas, com paginação e botão **Desativar** para cada par. Se um membro sair do servidor ou seu nome estiver indisponível, o ID continua visível e a regra pode ser desativada. A busca limita a resposta a 20 membros. As alterações usam o mesmo SQLite dos comandos Discord, sem duplicar pares, sem reiniciar o bot e sem alterar a lógica do auto-kick. O recurso desconecta de um canal de voz, não expulsa do servidor; não há desconexão imediata ao cadastrar uma regra. As operações já em andamento podem utilizar a configuração anterior. O bot continua precisando de Ver Registro de Auditoria e Mover Membros nas chamadas aplicáveis. Para apagar todas as regras, use `/autokick clear` no Discord.
+
+### Ranking PUBG pelo painel
+
+O cartão **Jogadores cadastrados** lista os jogadores PUBG PC do servidor. Donos e administradores podem informar o nick exato, clicar em **Adicionar jogador**, ou usar **Remover** ao lado de cada nome. O cadastro consulta a API do PUBG (requer `PUBG_API_KEY`), utiliza o ID real da conta e mantém o limite de 10 jogadores e a prevenção de duplicatas do `/rank add`. Membros com apenas Gerenciar Servidor continuam com acesso somente à consulta. Para apagar todos os jogadores, clique em **Limpar ranking** e depois em **Confirmar limpeza** (ou **Cancelar**). A confirmação é válida por 60 segundos, vinculada à sessão e ao servidor; se a lista mudar antes da confirmação, atualize e confirme novamente. A operação remove somente o cadastro no ranking desse servidor, sem expulsar membros do Discord. O mesmo SQLite é utilizado por `/rank top`, `/rank list`, `/rank add`, `/rank remove` e `/rank reset`, sem reiniciar o bot. O painel e o bot possuem caches de API em processos separados; as estatísticas continuam sendo consultadas e os cartões gerados pelo bot.
+
+O cabeçalho e o favicon utilizam `assets/ntmc/ntmc.jpg`, a arte local do NTMC. A logo do cabeçalho é exibida em formato circular, mantendo o fundo branco da imagem. Se ela estiver ausente ou inválida, o painel continua disponível sem o ícone. Reinicie o dashboard após substituir a imagem.
+
+### Publicação segura
+
+Por padrão, o processo escuta somente `127.0.0.1`. Outros dispositivos não podem acessá-lo diretamente. Para uso remoto, utilize um proxy reverso HTTPS configurado por você para `127.0.0.1:3000`, preservando o cabeçalho `Host` original, e configure `DASHBOARD_ORIGIN=https://SEU-DOMINIO` e o redirect correspondente no Discord (`https://SEU-DOMINIO/auth/discord/callback`). Não exponha a porta interna nem aceite HTTP público. Evite registrar a query string do callback OAuth e configure limites de requisições no proxy. O painel possui sessões HTTP-only, proteção CSRF, validação de origem, controle de concorrência e revalidação de permissões; não substitui uma revisão de segurança antes de expor o serviço publicamente. Não há hospedagem externa incluída.
+
+O painel não requer registro de novos slash commands. Execute `npm run check` e `npm test` após instalar.
 
 ## Solução de problemas
 
