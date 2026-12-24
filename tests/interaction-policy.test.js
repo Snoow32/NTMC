@@ -44,7 +44,7 @@ function permissoes(bits) {
   return { has: flag => (bits & ADMIN) === ADMIN || (bits & flag) === flag };
 }
 
-async function despachar({ comando = "stats", sub = null, bits = 0n,
+async function despachar({ comando = "status", sub = null, bits = 0n,
   modal = null, bloqueado = false, dm = false, erroBanco = false,
   componente = false } = {}) {
   const chamadas = { config: 0, slash: 0, modal: 0, respostas: [] };
@@ -89,7 +89,7 @@ function recusado(r, padrao) {
 }
 
 const restritos = [
-  ...["welcome", "logs", "autorole", "music", "pubg-news"].map(s => ["config", s]),
+  ...["welcome", "logs", "autorole", "music", "pubg-news", "status"].map(s => ["config", s]),
   ...["ban", "kick", "block", "unblock"].map(s => ["mod", s]),
   ["say", null],
   ...["add", "remove", "reset"].map(s => ["rank", s]),
@@ -116,7 +116,7 @@ test("/clear exige Gerenciar Mensagens e aceita administradores", async () => {
   }
 });
 
-for (const [comando, sub] of [["rank", "top"], ["rank", "list"], ["pubg", "profile"], ["cs", "profile"], ["stats", null], ["comandos", null], ["music", null]]) {
+for (const [comando, sub] of [["rank", "top"], ["rank", "list"], ["pubg", "profile"], ["cs", "profile"], ["status", null], ["comandos", null], ["music", null]]) {
   test(`/${comando}${sub ? " " + sub : ""} continua acessível a membros comuns`, async () => {
     assert.equal((await despachar({ comando, sub })).slash, 1);
   });
@@ -130,7 +130,7 @@ test("/autokick não recebe nova política nesta etapa", async () => {
 
 test("canal bloqueado impede comandos mesmo de administradores", async () => {
   recusado(await despachar({ comando: "say", bits: ADMIN, bloqueado: true }), /bloqueado/);
-  recusado(await despachar({ comando: "stats", bloqueado: true }), /bloqueado/);
+  recusado(await despachar({ comando: "status", bloqueado: true }), /bloqueado/);
 });
 
 test("/mod unblock continua disponível em canal bloqueado somente a administradores", async () => {

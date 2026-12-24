@@ -119,3 +119,18 @@ CREATE INDEX IF NOT EXISTS idx_pubg_rank_players_guild_nick
     guild_id,
     nick
   );
+
+-- Notificações de status: independentes das listas do configManager.
+-- CREATE IF NOT EXISTS também atualiza instalações existentes sem recriar dados.
+CREATE TABLE IF NOT EXISTS bot_status_channels (
+  guild_id TEXT PRIMARY KEY,
+  channel_id TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS bot_status_runtime (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  run_id TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('running', 'clean', 'failed')),
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER
+);

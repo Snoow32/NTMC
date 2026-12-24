@@ -386,6 +386,23 @@ module.exports = {
             ),
       )
 
+      // /CONFIG STATUS: notificações do ciclo de vida do bot
+      .addSubcommand((subcommand) =>
+        subcommand
+          .setName("status")
+          .setDescription("Configura os avisos de status do bot neste servidor.")
+          .addChannelOption((option) => option
+            .setName("channel")
+            .setDescription("Canal de texto que receberá os avisos")
+            .setRequired(true)
+            .addChannelTypes(ChannelType.GuildText))
+          .addStringOption((option) => option
+            .setName("status")
+            .setDescription("Ativa ou desativa as notificações")
+            .setRequired(true)
+            .addChoices({ name: "Enable", value: "enable" }, { name: "Disable", value: "disable" })),
+      )
+
       // ==========================================
       // SOMENTE ADMINISTRADORES
       // ==========================================
@@ -404,6 +421,14 @@ module.exports = {
     const subcommand =
       interaction.options
         .getSubcommand();
+
+    if (subcommand === "status") {
+      const notificacoes = interaction.client.ntmcStatus;
+      if (!notificacoes) {
+        return interaction.reply({ content: "❌ Serviço de notificações indisponível.", flags: MessageFlags.Ephemeral });
+      }
+      return notificacoes.configurar(interaction);
+    }
 
     // ==================================================
     // /CONFIG WELCOME

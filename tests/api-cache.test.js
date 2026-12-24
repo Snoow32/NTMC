@@ -174,7 +174,7 @@ test("/rank top mantém duas requisições no primeiro lote e usa cache com orde
 test("/rank top consulta novamente quando a composição muda e não exibe membros removidos",async()=>{
   const r=ranking();await r.run();r.set([{nick:"A",accountId:"idA"}]);const b=await r.run();assert.doesNotMatch(b.files[0].description,/B •/);assert.equal(r.calls.length,4);
 });
-test("/pubg status reutiliza medição do serviço usada também por /stats",async()=>{
+test("/pubg status reutiliza medição do serviço usada também por /status",async()=>{
   let n=0;global.fetch=async()=>{n++;return new Response(null,{status:200});};
   await consultarStatus("pubg");const cmd=carregar("commands/pubg/status.js",{"discord.js":{SlashCommandBuilder:Builder,EmbedBuilder:Builder}});
   const r=await cmd.execute(interacao());assert.match(r.embeds[0].data.description,/cache de até 1 min/);assert.equal(n,1);
@@ -220,7 +220,7 @@ test("ranking não armazena lotes incompletos",async()=>{
   const a=await r.run();assert.match(a.files[0].description,/B • 40 pts/);assert.equal(r.calls.length,4);
   await r.run();assert.equal(r.calls.length,4);
 });
-test("/stats compartilha status externo mas atualiza informações do servidor e do bot",async()=>{
+test("/status compartilha status externo mas atualiza informações do servidor e do bot",async()=>{
   let n=0;global.fetch=async url=>{n++;return Response.json(url.includes("discordstatus")?{status:{indicator:"none"}}:{ok:true});};
   const cmd=carregar("commands/stats.js",{"discord.js":{SlashCommandBuilder:Builder,EmbedBuilder:Builder,ApplicationCommandOptionType:{Subcommand:1,SubcommandGroup:2},version:"teste"}});
   const guild={members:{me:{}},name:"Servidor A",ownerId:"1",memberCount:4,channels:{cache:new Map()},roles:{cache:new Map()},fetchOwner:async()=>({user:{username:"Dono"}})};

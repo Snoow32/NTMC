@@ -375,7 +375,7 @@ function timestampDiscord(
 }
 
 // ==================================================
-// COMANDO /STATS
+// COMANDO /STATUS
 // ==================================================
 
 module.exports = {
@@ -383,7 +383,7 @@ module.exports = {
     new SlashCommandBuilder()
 
       .setName(
-        "stats",
+        "status",
       )
 
       .setDescription(
@@ -609,7 +609,7 @@ module.exports = {
       error
     ) {
       console.error(
-        "Erro no /stats:",
+        "Erro no /status:",
         error,
       );
 

@@ -146,7 +146,7 @@ module.exports = {
         "Busque músicas e controle a fila de reprodução.",
       ],
       [
-        "stats",
+        "status",
         "Status do bot, do servidor e dos serviços.",
       ],
       [
@@ -246,6 +246,10 @@ module.exports = {
         [
           "config pubg-news",
           "Notícias automáticas do PUBG.",
+        ],
+        [
+          "config status",
+          "Avisos de status e falhas do bot.",
         ],
       ]);
 

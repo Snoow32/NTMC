@@ -47,6 +47,7 @@ Execute os próximos comandos nessa pasta, a raiz do projeto.
 | --- | --- |
 | Respostas, cartões e histórico | Ver canais, enviar mensagens, inserir links, anexar arquivos e ler histórico de mensagens |
 | Música | Conectar e falar no canal de voz |
+| Notificações de status | Ver canal e enviar mensagens no canal configurado |
 | Auditoria e limpeza | Ver registro de auditoria e gerenciar mensagens |
 | Cargos e moderação | Gerenciar cargos, expulsar membros, banir membros e mover membros conforme o uso |
 
@@ -165,7 +166,7 @@ Depois da primeira instalação, `npm start` (ou `node index.js`) inicia o bot *
 
 1. Depois do deploy, confira a mensagem **Comandos registrados com sucesso!**. Após iniciar, confira **Bot NTMC está online**.
 2. No Discord, digite `/comandos`. O guia aparece apenas para você e mostra as opções conforme suas permissões.
-3. Execute `/stats` e teste as integrações configuradas. Chaves opcionais ausentes geram apenas um aviso; não impedem a inicialização.
+3. Execute `/status` e teste as integrações configuradas. Chaves opcionais ausentes geram apenas um aviso; não impedem a inicialização.
 
 Para encerrar, pressione **Ctrl+C** uma vez. O bot para de aceitar novos eventos, interrompe o monitor de notícias, solicita cancelamento das sessões de música e clipes, aguarda operações em curso e fecha Discord e SQLite. Há um prazo global de 20 segundos; se for excedido, o processo termina com erro e podem restar temporários. Aguarde o encerramento antes de reiniciar ou fazer backup do banco. O encerramento completo de subprocessos externos depende do sistema operacional.
 
@@ -173,15 +174,28 @@ Para encerrar, pressione **Ctrl+C** uma vez. O bot para de aceitar novos eventos
 
 | Categoria | Comandos |
 | --- | --- |
-| Guia privado e diagnóstico | `/comandos`, `/stats` |
+| Guia privado e diagnóstico | `/comandos`, `/status` |
 | Counter-Strike 2 | `/cs profile` com Steam por padrão, FACEIT ou Gamers Club |
 | PUBG | `/pubg profile`, `/pubg matches`, `/pubg clip`, `/pubg status` |
 | Ranking PUBG | `/rank top`, `/rank list` |
 | Música | `/music` |
 | Gestão do ranking | `/rank add`, `/rank remove`, `/rank reset` |
 | Moderação | `/clear`, `/say`, `/mod ban`, `/mod kick`, `/mod block`, `/mod unblock` |
-| Configuração | `/config welcome`, `/config logs`, `/config autorole`, `/config music`, `/config pubg-news` |
+| Configuração | `/config welcome`, `/config logs`, `/config autorole`, `/config music`, `/config pubg-news`, `/config status` |
 | Auto-kick | `/autokick set`, `/autokick list`, `/autokick clear` |
+
+### Notificações de status do bot
+
+- `/status` exibe as informações do bot, do servidor e dos serviços (antigo `/stats`). O comando continua disponível para membros comuns.
+- `/config status channel:#status status:Enable` ativa os avisos automáticos em um canal de texto. Apenas administradores podem configurar. O bot envia uma mensagem de teste e salva a configuração se o envio for confirmado.
+- `/config status channel:#status status:Disable` desativa os avisos de todo o servidor. Se o canal antigo tiver sido excluído, selecione outro canal de texto para executar o Disable.
+- O canal precisa permitir **Ver Canal** e **Enviar Mensagens** ao bot. Recomenda-se um canal acessível à equipe administrativa, pois recebe avisos operacionais.
+
+Os avisos incluem inicialização, encerramento solicitado (antes de desconectar), falhas críticas não tratadas, falhas nas tarefas de inicialização, erros do cliente Discord e interrupções prolongadas do gateway (15 segundos), com aviso de recuperação. Erros comuns de comandos não disparam avisos. Os alertas não contêm mensagens brutas de erros, stack traces ou credenciais.
+
+As configurações e o marcador da última execução ficam no SQLite. Se o host desligar abruptamente, perder a internet, ou o processo for finalizado à força, o bot pode não conseguir avisar naquele instante. Na próxima inicialização, informa se a execução anterior não terminou normalmente. Uma falha anterior ao acesso ao banco não pode ser registrada. Avisos são entregues na medida em que o Discord/REST estiver disponível; não substituem monitoramento externo de uptime. Use uma única instância do bot por banco de dados.
+
+**Após atualizar esta funcionalidade:** execute `npm run deploy` uma vez para registrar `/status` (substitui `/stats`) e o novo `/config status`. A inicialização criará duas novas tabelas no SQLite, sem alterar as tabelas e configurações existentes. Faça backup do banco antes de atualizar.
 
 ## Solução de problemas
 

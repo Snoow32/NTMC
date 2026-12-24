@@ -230,7 +230,7 @@ test("CLI sem token retorna código 1 antes de carregar Discord ou SQLite", t =>
 // Usa os pontos de entrada reais numa árvore temporária; nunca abre o bot.db
 // nem lê o .env do projeto do usuário. REST/Gateway/serviços são simulados.
 function fixtureCli(t) {
-  const arquivos = ["index.js", "deploy-commands.js", "package.json", "utils/runtimeConfig.js", "utils/moduleLoader.js", "utils/lifecycle.js"];
+  const arquivos = ["index.js", "deploy-commands.js", "package.json", "utils/runtimeConfig.js", "utils/moduleLoader.js", "utils/lifecycle.js", "database/botStatusStore.js", "services/botStatus.js"];
   const p = pastaTemporaria(t);
   function escrever(rel, codigo) {
     const arq = path.join(p, rel);
@@ -240,7 +240,8 @@ function fixtureCli(t) {
   for (const rel of arquivos) escrever(rel, fs.readFileSync(path.join(raiz, rel)));
   escrever("commands/um.js", `module.exports={data:{name:'um',toJSON:()=>({name:'um'})},execute(){}};`);
   escrever("events/ready.js", `module.exports={name:'ready',once:true,async execute(){console.log('READY');}};`);
-  escrever("database/database.js", `module.exports={open:true,close(){this.open=false;console.log('DB_FECHADO')}};`);
+  escrever("database/database.js", `const ativo=process.env.NTMC_TEST_FAIL.startsWith('status');
+    module.exports={open:true,prepare(sql){return {get(){if(ativo&&sql.startsWith('SELECT channel_id'))return {channel_id:'c'}},all(){return ativo&&sql.includes('bot_status_channels')?[{guild_id:'g',channel_id:'c'}]:[]},run(...args){if(sql.startsWith('UPDATE bot_status_runtime'))console.log('STATUS_FIM '+args[0]);return {changes:1}}}},exec(){},close(){this.open=false;console.log('DB_FECHADO')}};`);
   escrever("services/pubgNews.js", `module.exports={pararMonitorPubgNews(){console.log('MONITOR_PARADO')}};`);
   escrever("musicPlayer.js", `module.exports={encerrarMusicas(){console.log('MUSICA_PARADA')}};`);
   escrever("utils/pubgClipLimiter.js", `module.exports={cancelarClipes(){console.log('CLIP_PARADO')}};`);
@@ -251,7 +252,12 @@ function fixtureCli(t) {
       async login(token){
         console.log('LOGIN');
         if(process.env.NTMC_TEST_FAIL==='login') throw Object.assign(new Error(token),{code:'TokenInvalid'});
-        this.emit('ready',this);setImmediate(()=>process.emit('SIGINT'));
+        if(process.env.NTMC_TEST_FAIL.startsWith('status')) {
+          this.guilds={cache:new Map([['g',{}]])};this.user={id:'bot'};
+          this.channels={fetch:async()=>({guildId:'g',type:0,permissionsFor:()=>({has:()=>true}),send:async payload=>console.log('AVISO '+payload.content.split('\\n')[0])})};
+        }
+        this.emit('ready',this);
+        setImmediate(()=>{if(process.env.NTMC_TEST_FAIL==='status-fatal')throw Error('SEGREDO');process.emit('SIGINT')});
       }
       async destroy(){console.log('DISCORD_FECHADO')}
     }
@@ -259,7 +265,7 @@ function fixtureCli(t) {
       setToken(token){this.token=token;return this}
       async put(route, payload){console.log('PUT_GLOBAL '+payload.body.length);if(process.env.NTMC_TEST_FAIL==='rest')throw Object.assign(new Error(this.token),{status:403})}
     }
-    module.exports={Client, REST, Routes:{applicationCommands:id=>'/applications/'+id+'/commands'}, GatewayIntentBits:{}, Collection:Map};
+    module.exports={Client, REST, Routes:{applicationCommands:id=>'/applications/'+id+'/commands'}, GatewayIntentBits:{}, Collection:Map, Events:{ClientReady:"ready"}, ChannelType:{GuildText:0}, PermissionFlagsBits:{}, MessageFlags:{Ephemeral:64}};
   `);
   return p;
 }
@@ -292,3 +298,16 @@ test("CLI de login com falha encerra serviços e retorna código 1 sem revelar t
   assert.match(r.stderr, /TokenInvalid/); assert.ok(!r.stderr.includes(env.DISCORD_TOKEN));
   assert.match(r.stdout, /DB_FECHADO/); assert.doesNotMatch(r.stdout, /PUT_GLOBAL/);
 });
+
+for (const modo of ["status", "status-fatal"]) {
+  test(`CLI real integra notificações de status (${modo}) antes de desconectar`, t => {
+    const r = rodarCli(fixtureCli(t), "index.js", modo);
+    const fatal = modo === "status-fatal";
+    assert.equal(r.status, fatal ? 1 : 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /AVISO .*Online/);
+    const aviso = r.stdout.indexOf(fatal ? "Erro crítico" : "Encerrando**");
+    assert.ok(aviso >= 0 && aviso < r.stdout.indexOf("DISCORD_FECHADO"), r.stdout);
+    assert.match(r.stdout, fatal ? /STATUS_FIM failed/ : /STATUS_FIM clean/);
+    assert.doesNotMatch(r.stderr, /SEGREDO/);
+  });
+}
